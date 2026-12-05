@@ -21,7 +21,7 @@ const QUOTA_BYTES = 1024 * 1024 * 1024; // KV free plan storage (1 GB)
 const ALLOWED_DAYS = [7, 14, 30];
 const DEFAULT_DAYS = 30;
 const DAY_MS = 86400000;
-const ASSET_VERSION = "2026-11-26.2"; // bump with brand.css changes
+const ASSET_VERSION = "2026-12-05.1"; // bump with brand.css changes
 const MSG_DAILY_CAP = 30;      // contact messages stored per day (protects the 1,000 KV writes/day free quota)
 const MSG_KEEP_DAYS = 180;     // contact messages are deleted automatically after this
 const MSG_ID_RE = /^[0-9]{13}[A-Za-z0-9]{6}$/;
@@ -4080,6 +4080,12 @@ async function turnstileOk(env, token, ip) {
     return !!(d && d.success);
   } catch { return false; }
 }
+// The "Request" form on every public page (owner's request 2026-12-05): same checks as the contact form, a type from this
+// list, the page it was sent from and an optional WhatsApp number. Details are optional for a price list or a trial.
+const REQ_TYPES = { "Price list": "Bảng giá", "Quote for a case": "Báo giá một ca", "Free trial case": "Ca dùng thử miễn phí", "Something else": "Việc khác" };
+const REQ_NEED_TEXT = ["Quote for a case", "Something else"];
+const REQ_PAGES = { "/": "Trang chủ", "/about": "Giới thiệu", "/privacy": "Chính sách bảo mật", "/terms": "Điều khoản dịch vụ", "/portal": "Cổng khách hàng" };
+const reqPage = (p) => REQ_PAGES[p] || (p.startsWith("/v/") ? "Link xem 3D" : p || "trang web");
 async function submitContact(request, env, source = "") { // source "chat": sent from the About page chat box
   const len = parseInt(request.headers.get("Content-Length") || "0", 10);
   if (len > 16384) return json({ error: "Your message is too long." }, 413);
@@ -4099,10 +4105,21 @@ async function submitContact(request, env, source = "") { // source "chat": sent
     service: field("service", 60).replace(/\s+/g, " "),
     message: field("message", 4000),
   };
+  const isReq = !source && body.kind === "request";
   if (!msg.name) return json({ error: E("Please add your name.", "Vui lòng nhập họ tên.") }, 400);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(msg.email)) return json({ error: E("Please add a valid email address.", "Vui lòng nhập email hợp lệ.") }, 400);
-  if (msg.message.length < 10) return json({ error: E("Please write a little more in your message.", "Vui lòng viết thêm nội dung.") }, 400);
+  if (isReq) {
+    if (!REQ_TYPES[msg.service]) return json({ error: E("Please choose what you need.", "Vui lòng chọn bạn cần gì.") }, 400);
+    msg.kind = "request";
+    msg.phone = field("phone", 40).replace(/\s+/g, " ");
+    if (msg.phone && (!/^\+?[\d\s().-]{6,30}$/.test(msg.phone) || msg.phone.replace(/\D/g, "").length < 6)) return json({ error: E("Please check the WhatsApp number.", "Vui lòng kiểm tra lại số WhatsApp.") }, 400);
+    const p = field("page", 200).split(/[?#]/)[0];
+    msg.page = /^\/[A-Za-z0-9/_.-]*$/.test(p) ? p.slice(0, 80) : "";
+    if (REQ_NEED_TEXT.includes(msg.service) && msg.message.length < 10) return json({ error: E("Please add a few words about the case.", "Vui lòng ghi vài dòng về ca.") }, 400);
+  } else if (msg.message.length < 10) return json({ error: E("Please write a little more in your message.", "Vui lòng viết thêm nội dung.") }, 400);
   if (source) msg.message = (vi ? "[Chat trên trang Giới thiệu]" : "[Chat on the About page]") + "\n" + msg.message;
+  // the owner reads the inbox in Vietnamese: what was asked, from which page, and the WhatsApp number come first
+  if (isReq) msg.message = "[Yêu cầu: " + REQ_TYPES[msg.service] + " · gửi từ " + reqPage(msg.page) + "]" + (msg.phone ? "\nWhatsApp: " + msg.phone : "") + "\n" + (msg.message || "(Khách không ghi thêm.)");
 
   // bots: the hidden field filled in, no signed time token (or a forged / old one), or sent too fast. Pretend it worked.
   const quiet = () => json({ ok: true });

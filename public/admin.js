@@ -1079,8 +1079,9 @@
       ...users.map((u) => [u.name, u.email, u.practice, u.country, u.phone, per[u.email] || 0, u.created ? new Date(u.created).toLocaleString("vi-VN") : "", u.last ? new Date(u.last).toLocaleString("vi-VN") : ""])]);
   };
   $("msgCsv").addEventListener("click", () => {
-    csvDownload("D8-tin-nhan-" + today() + ".csv", [["Ngày", "Tên", "Email", "Lab / phòng khám", "Quốc gia", "Chủ đề", "Nội dung"],
-      ...messages.map((m) => [new Date(m.created).toLocaleString("vi-VN"), m.name, m.email, m.practice, m.country, m.service, m.message])]);
+    csvDownload("D8-tin-nhan-" + today() + ".csv", [["Ngày", "Loại", "Tên", "Email", "Lab / phòng khám", "Quốc gia", "WhatsApp", "Chủ đề", "Trang", "Nội dung"],
+      ...messages.map((m) => [new Date(m.created).toLocaleString("vi-VN"), m.kind === "request" ? "Yêu cầu" : "Liên hệ", m.name, m.email, m.practice, m.country, m.phone || "",
+        m.kind === "request" ? REQ_VI[m.service] || m.service : m.service, m.page || "", m.message])]);
   });
 
   /* ------------------------------------------------------------ 3D links (exocad HTML) */
@@ -1487,6 +1488,8 @@
   $("msgReadAll").addEventListener("click", () => { messages.forEach((m) => seenMsgs.add(m.id)); saveSeen(); renderMessages(); noteMessages(); });
   function markSeen(id) { if (!seenMsgs.has(id)) { seenMsgs.add(id); saveSeen(); renderMessages(); noteMessages(); } }
   function noteMessages() { const n = messages.filter((m) => !seenMsgs.has(m.id)).length; D8.notify.set("messages", n ? [{ key: "msg", n, text: "tin nhắn mới từ trang web", href: "#messages" }] : []); }
+  // the "Request" form on the public pages sends one of these (in English); the inbox shows them in Vietnamese
+  const REQ_VI = { "Price list": "Bảng giá", "Quote for a case": "Báo giá một ca", "Free trial case": "Ca dùng thử miễn phí", "Something else": "Việc khác" };
   function renderMessages() {
     const ul = $("msgList");
     ul.innerHTML = "";
@@ -1494,7 +1497,7 @@
     setNavCount("/admin#messages", unread);
     $("msgReadAll").hidden = !unread;
     if (!messages.length) {
-      ul.innerHTML = '<p class="empty"><img src="/brand/symbol.svg" alt=""><span>Chưa có tin nhắn nào. Khách gửi qua mục Liên hệ ở trang web sẽ hiện ở đây.</span></p>';
+      ul.innerHTML = '<p class="empty"><img src="/brand/symbol.svg" alt=""><span>Chưa có tin nhắn nào. Khách gửi qua mục Liên hệ hoặc nút Gửi yêu cầu trên trang web sẽ hiện ở đây.</span></p>';
       return;
     }
     for (const m of messages) {
@@ -1503,11 +1506,13 @@
       li.className = "msg" + (isNew ? "" : " seen");
       const mail = "mailto:" + encodeURIComponent(m.email) + "?subject=" + encodeURIComponent("Re: Your message to D.EIGHT DESIGN CENTER");
       const where = [m.practice, m.country || (m.country_hint ? "(IP: " + m.country_hint + ")" : "")].filter(Boolean).join(" · ") || "Không ghi phòng khám/lab";
+      const isReq = m.kind === "request" || /^\[Yêu cầu: /.test(m.message || "");
+      const waNum = m.kind === "request" ? String(m.phone || "").replace(/\D/g, "") : "";
       li.innerHTML = `<div class="msg-head"><div class="msg-who"><b>${esc(m.name)}</b><span>${esc(where)}</span></div>
-          <div class="msg-when">${isNew ? '<span class="chip new">Mới</span>' : ""}${m.service ? `<span class="chip">${esc(m.service)}</span>` : ""}${m.lang === "vi" ? '<span class="chip">VI</span>' : ""}<span>${esc(fmtDateTimeVi(m.created))}</span></div></div>
+          <div class="msg-when">${isNew ? '<span class="chip new">Mới</span>' : ""}${isReq ? '<span class="chip req">Yêu cầu</span>' : ""}${m.service ? `<span class="chip">${esc(isReq && REQ_VI[m.service] || m.service)}</span>` : ""}${m.lang === "vi" ? '<span class="chip">VI</span>' : ""}<span>${esc(fmtDateTimeVi(m.created))}</span></div></div>
         <a class="msg-email" href="${esc(mail)}">${esc(m.email)}</a>
         <pre class="msg-body">${esc(m.message)}</pre>
-        <div class="msg-actions"><a class="btn small btn-primary" data-act="reply" href="${esc(mail)}">Trả lời qua email</a><button class="btn small" data-act="copy">Sao chép email</button>
+        <div class="msg-actions"><a class="btn small btn-primary" data-act="reply" href="${esc(mail)}">Trả lời qua email</a>${waNum.length >= 6 ? `<a class="btn small" data-act="wa" href="https://wa.me/${waNum}" target="_blank" rel="noopener">Nhắn WhatsApp</a>` : ""}<button class="btn small" data-act="copy">Sao chép email</button>
           ${isNew ? '<button class="btn small" data-act="seen">Đã đọc</button>' : ""}<button class="btn small btn-danger" data-act="del">Xóa</button></div>`;
       li.querySelector('[data-act="reply"]').addEventListener("click", () => setTimeout(() => markSeen(m.id), 300));
       li.querySelector('[data-act="copy"]').addEventListener("click", (e) => copy(m.email, e.currentTarget, "Đã sao chép"));

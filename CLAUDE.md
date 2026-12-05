@@ -145,6 +145,12 @@ The owner wants the site to run without errors or jank, and every new feature ch
   only by them unless `links.all`; `/api/settings` needs staff.manage or billing.edit.
 - Settings KV `cfg:settings`: `onlinePay` and `autoTrial` are OFF by default (owner's choice); `spamWords` / `blockEmails` are the owner's
   own block lists (newline-joined, lower case).
+- "Request" form on every public page (owner's request 2026-12-05): header button `.sh-req` (phone: `.sh-req-d` in the menu),
+  footer link and any `[data-request="price|quote|trial|other"]` open one `<dialog id="rqDlg">` built by `shell.js` (not in the
+  workspace); `?request=<type>` or `#request` opens it on load. It POSTs `/api/contact` with `kind: "request"`, `service` from
+  `REQ_TYPES` (English), `page`, optional `phone`: same token / honeypot / Turnstile / filters / caps; details optional for a price
+  list or a trial. Stored with `kind`, `page`, `phone`, the message led by "[Yêu cầu: <VI type> · gửi từ <page>]"; the inbox shows
+  a "Yêu cầu" chip and a WhatsApp button. Tests: `request_ui.py` (light, dark, TS), `contact.test.mjs` (request part).
 - Contact form anti-spam (`submitContact`, `dev/tests/contact.test.mjs` + `contact_ui.py`, also run with `TS=1`): honeypot `website`,
   signed time token from `/api/contact/token` (HMAC with the session key, ≥3 s, ≤24 h; the page fetches it on first focus and waits),
   optional Cloudflare Turnstile (`TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET`; `TURNSTILE_API` points at the mock locally), link / keyword /

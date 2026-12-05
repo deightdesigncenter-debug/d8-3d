@@ -92,6 +92,21 @@ ok(r.data.settings.spamWords === "" && r.data.settings.blockEmails === "", "own 
 r = await send({ email: "bob@spammer.example" });
 ok(r.status === 201, "cleared list no longer blocks (" + r.status + ")");
 
+// ---------- the "Request" form on every page (kind "request"): the same checks, its own fields, the owner's Vietnamese tag
+r = await send({ kind: "request", service: "Price list", message: "", phone: "+84 90 000 0000", page: "/privacy" });
+ok(r.status === 201, "a request for the price list without details goes through (" + r.status + ")");
+const rqm = (await inbox()).find((m) => m.name === r.name);
+ok(rqm && rqm.kind === "request" && rqm.page === "/privacy" && rqm.phone === "+84 90 000 0000" && rqm.message.startsWith("[Yêu cầu: Bảng giá · gửi từ Chính sách bảo mật]\nWhatsApp: +84 90 000 0000"),
+  "a request is stored with its kind, page and WhatsApp, tagged in Vietnamese");
+r = await send({ kind: "request", service: "Price list", message: "" }, { token: null });
+ok(r.status === 200 && !(await stored(r.name)) && (await blocked(r.name))?.reason === "token", "a request without the anti-bot token: dropped like any message");
+r = await send({ kind: "request", service: "Quote for a case", message: "Buy CRYPTO now and earn big, best returns" });
+ok(refused(r, "words"), "a request with advertising words: refused with our email");
+r = await send({ kind: "request", service: "Nothing like this", message: "" });
+ok(r.status === 400 && !(await stored(r.name)), "a request of an unknown kind: refused");
+r = await send({ service: "Price list", message: "" });
+ok(r.status === 400, "the contact form itself still needs a message");
+
 // ---------- one address: a few messages a day
 const ip = nextIp();
 const codes = [];
@@ -139,6 +154,8 @@ if (TS) {
   ok(r.status === 400 && r.data.code === "captcha" && (await blocked(r.name))?.reason === "captcha", "Turnstile on: a failed check, refused and kept for review");
   r = await send({}, { turnstile: "ok-token" });
   ok(r.status === 201, "Turnstile on: a passed check goes through");
+  r = await send({ kind: "request", service: "Price list", message: "" }, { turnstile: "" });
+  ok(r.status === 400 && r.data.code === "captcha", "Turnstile on: a request needs the check too");
 } else {
   ok(!("turnstile" in cfg), "Turnstile off: nothing in the config");
 }

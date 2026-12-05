@@ -149,6 +149,9 @@ r = await kc("/api/jobs/" + job.id);
 ok(r.status === 404, "...and cannot open it");
 r = await kc("/api/todo");
 ok(r.status === 200 && !r.data.items.some((x) => x.key === "free" || x.key === "ready"), "bell counts: no team-wide counts for a KTV");
+// the duplicate check looks at orders received within the last 45 days: B's October order is moved into that window by its
+// received time only, so the check holds on any date
+await fetch(B + "/__test/exec", { method: "POST", body: JSON.stringify({ sql: "UPDATE orders SET received_at = ? WHERE id = ?", params: [Date.now() - 86400e3, ob.id] }) });
 const dupesOf = async (who) => (await who(`/api/orders/dupes?customer=${cust.id}&patient=${encodeURIComponent("Patient Of B")}`)).data.dupes || [];
 const dk = await dupesOf(kc);
 ok(dk.some((x) => x.code === ob.code && !x.canOpen), "a duplicate check says that B's patient has an order (for a KTV who may not open it)");

@@ -127,6 +127,41 @@
     "sh.wa.msg": ["Hi Danny, I'd like to know more about D.EIGHT's dental design services.", "Chào Danny, tôi muốn tìm hiểu dịch vụ thiết kế nha khoa của D.EIGHT."],
     "sh.gis.load": ["Google sign-in could not load. Check your connection or ad blocker, then reload the page.", "Không tải được nút đăng nhập Google. Kiểm tra mạng hoặc trình chặn quảng cáo rồi tải lại trang."],
     "sh.gis.cfg": ["Google sign-in is not configured yet.", "Chưa cấu hình đăng nhập Google."],
+    // the "Request" form on every public page (owner's request 2026-12-05)
+    "rq.btn": ["Request", "Gửi yêu cầu"],
+    "rq.foot": ["Request a quote or price list", "Xin báo giá, bảng giá"],
+    "rq.h": ["Send a request", "Gửi yêu cầu"],
+    "rq.p": ["Tell us what you need. We'll reply by email.", "Cho chúng tôi biết bạn cần gì. Chúng tôi sẽ trả lời qua email."],
+    "rq.type": ["What do you need?", "Bạn cần gì?"],
+    "rq.t.price": ["Price list", "Bảng giá"],
+    "rq.t.quote": ["Quote for a case", "Báo giá một ca"],
+    "rq.t.trial": ["Free trial case", "Ca dùng thử miễn phí"],
+    "rq.t.other": ["Something else", "Việc khác"],
+    "rq.name": ["Name", "Họ tên"],
+    "rq.email": ["Email", "Email"],
+    "rq.org": ["Lab or practice", "Labo hoặc phòng khám"],
+    "rq.wa": ["WhatsApp", "WhatsApp"],
+    "rq.opt": ["optional", "không bắt buộc"],
+    "rq.msg": ["Details", "Chi tiết"],
+    "rq.ph.price": ["Which services? For example crowns, implants, All-on-X.", "Dịch vụ nào? Ví dụ mão, implant, All-on-X."],
+    "rq.ph.quote": ["Case type, number of units, software or scanner, when you need it.", "Loại ca, số đơn vị, phần mềm hoặc máy quét, khi nào cần."],
+    "rq.ph.trial": ["The case you'd like to try and the software you use.", "Ca bạn muốn thử và phần mềm bạn dùng."],
+    "rq.ph.other": ["How can we help?", "Chúng tôi giúp gì được cho bạn?"],
+    "rq.hint": ["Please don't include patient names or health information.", "Vui lòng không ghi tên bệnh nhân hay thông tin sức khỏe."],
+    "rq.send": ["Send request", "Gửi yêu cầu"],
+    "rq.cancel": ["Cancel", "Huỷ"],
+    "rq.close": ["Close", "Đóng"],
+    "rq.sent": ["Request sent", "Đã gửi yêu cầu"],
+    "rq.thanks": ["Thank you, {name}. We'll reply to {email}.", "Cảm ơn {name}. Chúng tôi sẽ trả lời qua {email}."],
+    "rq.add": ["Please add {list}.", "Vui lòng nhập {list}."],
+    "rq.m.type": ["what you need", "bạn cần gì"],
+    "rq.m.name": ["your name", "họ tên"],
+    "rq.m.email": ["a valid email", "email hợp lệ"],
+    "rq.m.msg": ["a few words about the case (at least 10 characters)", "vài dòng về ca (ít nhất 10 ký tự)"],
+    "rq.m.wa": ["a valid WhatsApp number (or leave it empty)", "số WhatsApp hợp lệ (hoặc để trống)"],
+    "rq.check": ["Please complete the security check, then send again.", "Vui lòng hoàn tất bước kiểm tra an toàn rồi gửi lại."],
+    "rq.err": ["Something went wrong. Please email us at d.eightdesigncenter@gmail.com.", "Có lỗi xảy ra. Vui lòng email cho chúng tôi: d.eightdesigncenter@gmail.com."],
+    "rq.offline": ["Couldn't reach the server. Check your connection, or email us directly.", "Không kết nối được máy chủ. Kiểm tra mạng, hoặc email trực tiếp cho chúng tôi."],
   });
 
   /* ------------------------------------------------------------ API + auth */
@@ -1046,6 +1081,7 @@
         </nav>
         <div class="sh-right">
           ${viewSwitch()}
+          ${isAdminPage ? "" : `<a class="btn small sh-req" href="${home}#contact" data-request="">${L("rq.btn")}</a>`}
           ${signedIn || isAdminPage ? "" : `<a class="btn btn-primary small sh-cta" href="/portal#/new">${L("sh.send")}</a>`}
           ${bellHtml()}
           ${userMenu()}
@@ -1065,6 +1101,7 @@
             <a href="${home}#faq">${L("sh.faq")}</a>
             <a href="${home}#contact">${L("sh.contact")}</a>
           </nav>
+          ${isAdminPage ? "" : `<a class="btn block sh-req-d" href="${home}#contact" data-request="">${L("rq.h")}</a>`}
           <div class="sh-drawer-foot">${langSwitch()}<button type="button" class="sh-theme"></button>${signedIn ? `<button type="button" class="btn small sh-out">${L("sh.signout")}</button>` : `<a class="btn btn-primary small" href="/portal">${L("sh.signin")}</a>`}</div>
         </div>
       </div>`;
@@ -1174,7 +1211,7 @@
           <a href="${home}#services">${L("sh.services")}</a><a href="${home}#process">${L("sh.process")}</a>
           <a href="${home}#work">${L("sh.work")}</a><a href="/about"${aboutCur}>${L("sh.about")}</a><a href="${home}#faq">${L("sh.faq")}</a></div>
         <div><h4>${L("sh.foot.customers")}</h4>
-          <a href="/portal">${L("sh.portal")}</a><a href="/portal#/new">${L("sh.send")}</a><a href="${home}#contact">${L("sh.contact")}</a>
+          <a href="/portal">${L("sh.portal")}</a><a href="/portal#/new">${L("sh.send")}</a><a href="${home}#contact" data-request="">${L("rq.foot")}</a><a href="${home}#contact">${L("sh.contact")}</a>
           <a href="${esc(D8.waLink())}" target="_blank" rel="noopener">${L("sh.wa")}</a>
           <a href="mailto:d.eightdesigncenter@gmail.com">d.eightdesigncenter@gmail.com</a></div>
         <div><h4>${L("sh.foot.legal")}</h4>
@@ -1187,6 +1224,181 @@
     host.querySelectorAll(".sh-lang button").forEach((b) => b.addEventListener("click", () => D8.setLang(b.dataset.lang)));
   }
 
+  /* ------------------------------------------------------------ "Request" form (every public page) */
+  // Owner's request 2026-12-05: a doctor or lab can ask for the price list, a quote, a trial case or anything else from any
+  // page. Any element with data-request="price|quote|trial|other" (or empty) opens it; ?request=<type> or #request in the
+  // address opens it on load. It goes to /api/contact (kind "request") through the same anti-spam checks as the contact
+  // form and lands in the workspace inbox (Messages). Links keep href="/#contact" for browsers without script.
+  const RQ_TYPES = [["price", "Price list"], ["quote", "Quote for a case"], ["trial", "Free trial case"], ["other", "Something else"]];
+  const RQ_NEED = ["quote", "other"];
+  const rq = { dlg: null, token: "", tokenAt: 0, wait: 3000, tokenP: null, ts: null, tsP: null, prof: false };
+  function rqToken() {
+    if (rq.token && Date.now() - rq.tokenAt < 12 * 3600e3) return Promise.resolve(rq.token);
+    return (rq.tokenP = rq.tokenP || fetch("/api/contact/token", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("token"))))
+      .then((j) => { rq.token = j.token || ""; rq.tokenAt = Date.now(); rq.wait = (j.minMs || 3000) + 250; return rq.token; })
+      .finally(() => { rq.tokenP = null; }));
+  }
+  function rqTurnstile() { // Cloudflare Turnstile when the owner turned it on (loaded only once someone opens the form)
+    return (rq.tsP = rq.tsP || D8.config().then((cfg) => new Promise((resolve) => {
+      if (!cfg || !cfg.turnstile) return resolve(false);
+      const box = rq.dlg.querySelector(".rq-ts");
+      box.hidden = false;
+      const draw = () => {
+        try { rq.ts = window.turnstile.render(box, { sitekey: cfg.turnstile, theme: D8.theme() === "dark" ? "dark" : "light", language: D8.lang === "vi" ? "vi" : "en", action: "request" }); resolve(true); }
+        catch { resolve(false); }
+      };
+      if (window.turnstile) return draw();
+      const s = document.createElement("script");
+      s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      s.async = true; s.onload = draw; s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+    })));
+  }
+  function rqPlaceholder() {
+    const f = rq.dlg && rq.dlg.querySelector("form");
+    if (!f) return;
+    const t = (f.querySelector('input[name="rqType"]:checked') || {}).value || "other";
+    f.querySelector("#rqMsg").placeholder = D8.t("rq.ph." + t);
+    f.querySelector(".rq-msg-opt").hidden = RQ_NEED.includes(t);
+  }
+  function rqTexts() { // (re)written on every open and when the language changes
+    const d = rq.dlg;
+    if (!d) return;
+    d.querySelectorAll("[data-rq]").forEach((el) => { el.textContent = D8.t(el.dataset.rq); });
+    d.querySelector(".rq-x").setAttribute("aria-label", D8.t("rq.close"));
+    rqPlaceholder();
+  }
+  function rqBuild() {
+    const d = document.createElement("dialog");
+    d.className = "rq"; d.id = "rqDlg"; d.setAttribute("aria-labelledby", "rqTitle");
+    const opt = '<small class="rq-opt">(<span data-rq="rq.opt"></span>)</small>';
+    d.innerHTML = `<form class="rq-form" novalidate>
+        <div class="rq-head"><div><h2 class="rq-h" id="rqTitle" data-rq="rq.h"></h2><p class="rq-p" data-rq="rq.p"></p></div>
+          <button type="button" class="rq-x">${ICON.close}</button></div>
+        <fieldset class="rq-types"><legend class="field-label" data-rq="rq.type"></legend>
+          ${RQ_TYPES.map(([k, v]) => `<label class="rq-type"><input type="radio" name="rqType" value="${k}" data-v="${esc(v)}"><span data-rq="rq.t.${k}"></span></label>`).join("")}</fieldset>
+        <div class="rq-grid">
+          <div><label class="field-label" for="rqName"><span data-rq="rq.name"></span><span class="req">*</span></label><input class="input" id="rqName" name="name" autocomplete="name" maxlength="100"></div>
+          <div><label class="field-label" for="rqEmail"><span data-rq="rq.email"></span><span class="req">*</span></label><input class="input" id="rqEmail" name="email" type="email" autocomplete="email" maxlength="160"></div>
+          <div><label class="field-label" for="rqOrg"><span data-rq="rq.org"></span> ${opt}</label><input class="input" id="rqOrg" name="practice" autocomplete="organization" maxlength="120"></div>
+          <div><label class="field-label" for="rqWa"><span data-rq="rq.wa"></span> ${opt}</label><input class="input" id="rqWa" name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="40" placeholder="+1 555 010 0000"></div>
+          <div class="full"><label class="field-label" for="rqMsg"><span data-rq="rq.msg"></span> <small class="rq-opt rq-msg-opt">(<span data-rq="rq.opt"></span>)</small></label><textarea class="input" id="rqMsg" name="message" maxlength="4000" rows="4"></textarea></div>
+          <div class="full rq-ts" hidden></div>
+          <div class="hp" aria-hidden="true"><label for="rqWebsite">Website</label><input id="rqWebsite" name="website" tabindex="-1" autocomplete="off"></div>
+        </div>
+        <p class="hint" data-rq="rq.hint"></p>
+        <p class="error rq-err" role="alert" hidden></p>
+        <div class="rq-foot"><button type="button" class="btn rq-cancel" data-rq="rq.cancel"></button><button type="submit" class="btn btn-primary rq-send" data-rq="rq.send"></button></div>
+      </form>
+      <div class="rq-done" hidden tabindex="-1">
+        <div class="ok" aria-hidden="true"><svg class="draw-tick" width="28" height="28" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5l4 4 8-9"/></svg></div>
+        <h2 class="rq-h" data-rq="rq.sent"></h2><p class="rq-thanks"></p>
+        <button type="button" class="btn btn-primary rq-close" data-rq="rq.close"></button>
+      </div>`;
+    document.body.appendChild(d);
+    rq.dlg = d;
+    const f = d.querySelector("form"), err = d.querySelector(".rq-err");
+    const close = () => { try { d.close(); } catch { d.removeAttribute("open"); } };
+    d.querySelector(".rq-x").addEventListener("click", close);
+    d.querySelector(".rq-cancel").addEventListener("click", close);
+    d.querySelector(".rq-close").addEventListener("click", close);
+    d.addEventListener("click", (e) => { if (e.target === d) close(); }); // a click on the backdrop
+    f.addEventListener("change", (e) => { if (e.target.name === "rqType") { rqPlaceholder(); err.hidden = true; } });
+    f.addEventListener("focusin", () => { rqToken().catch(() => {}); }, { once: true });
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      const val = (id) => f.querySelector(id).value.trim();
+      const pick = f.querySelector('input[name="rqType"]:checked');
+      const data = { kind: "request", service: pick ? pick.dataset.v : "", name: val("#rqName"), email: val("#rqEmail"), practice: val("#rqOrg"),
+        phone: val("#rqWa"), message: val("#rqMsg"), website: f.querySelector("#rqWebsite").value, page: location.pathname, lang: D8.lang };
+      const missing = [];
+      if (!pick) missing.push(D8.t("rq.m.type"));
+      if (!data.name) missing.push(D8.t("rq.m.name"));
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(data.email)) missing.push(D8.t("rq.m.email"));
+      if (data.phone && (!/^\+?[\d\s().-]{6,30}$/.test(data.phone) || data.phone.replace(/\D/g, "").length < 6)) missing.push(D8.t("rq.m.wa"));
+      if (pick && RQ_NEED.includes(pick.value) && data.message.length < 10) missing.push(D8.t("rq.m.msg"));
+      if (missing.length) { err.textContent = D8.t("rq.add").replace("{list}", missing.join(", ")); err.hidden = false; return; }
+      const send = f.querySelector(".rq-send");
+      D8.busy(send, true);
+      try {
+        try { data.token = await rqToken(); } catch { throw new Error("Failed to fetch"); }
+        const wait = rq.tokenAt + rq.wait - Date.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+        if (await rqTurnstile()) {
+          data.turnstile = (window.turnstile && rq.ts != null && window.turnstile.getResponse(rq.ts)) || "";
+          if (!data.turnstile) throw new Error(D8.t("rq.check"));
+        }
+        const res = await fetch("/api/contact", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+        let out = {}; try { out = await res.json(); } catch {}
+        if (!res.ok) {
+          if (out.code === "captcha" && window.turnstile && rq.ts != null) window.turnstile.reset(rq.ts);
+          throw new Error(out.error || D8.t("rq.err"));
+        }
+        f.hidden = true;
+        const done = d.querySelector(".rq-done");
+        done.querySelector(".rq-thanks").textContent = D8.t("rq.thanks").replace("{name}", data.name).replace("{email}", data.email);
+        done.hidden = false; done.focus();
+      } catch (ex) {
+        err.textContent = ex.message === "Failed to fetch" ? D8.t("rq.offline") : ex.message;
+        err.hidden = false;
+      } finally { D8.busy(send, false); }
+    });
+    return d;
+  }
+  function rqOpen(type) {
+    const d = rq.dlg || rqBuild();
+    const f = d.querySelector("form");
+    if (f.hidden) { // sent before: a fresh request, the person's details kept
+      f.hidden = false; d.querySelector(".rq-done").hidden = true;
+      f.querySelector("#rqMsg").value = "";
+      f.querySelectorAll('input[name="rqType"]').forEach((r) => { r.checked = false; });
+    }
+    const pick = RQ_TYPES.some(([k]) => k === type) ? f.querySelector(`input[name="rqType"][value="${type}"]`) : null;
+    if (pick) pick.checked = true;
+    d.querySelector(".rq-err").hidden = true;
+    const u = who();
+    if (u && !f.querySelector("#rqName").value) f.querySelector("#rqName").value = u.name || "";
+    if (u && !f.querySelector("#rqEmail").value) f.querySelector("#rqEmail").value = u.email || "";
+    if (u && !u.staff && !rq.prof) { // a signed-in customer: lab and WhatsApp from their profile
+      rq.prof = true;
+      D8.api("/api/my/profile").then((r) => {
+        const p = (r && r.profile) || {};
+        if (p.practice && !f.querySelector("#rqOrg").value) f.querySelector("#rqOrg").value = p.practice;
+        if (p.phone && !f.querySelector("#rqWa").value) f.querySelector("#rqWa").value = p.phone;
+      }).catch(() => {});
+    }
+    rqTexts();
+    if (!d.open) { try { d.showModal(); } catch { d.setAttribute("open", ""); } }
+    rqToken().catch(() => {});
+    rqTurnstile();
+    const first = !pick ? f.querySelector('input[name="rqType"]') : f.querySelector("#rqName").value ? (RQ_NEED.includes(type) ? f.querySelector("#rqMsg") : f.querySelector(".rq-send")) : f.querySelector("#rqName");
+    if (first) first.focus();
+  }
+  D8.request = { open: rqOpen };
+  if (!isAdminPage) {
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest && e.target.closest("[data-request]");
+      if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault(); e.stopPropagation();
+      const burger = document.querySelector('.sh-burger[aria-expanded="true"]');
+      if (burger) burger.click(); // the phone menu closes first
+      rqOpen(a.dataset.request || "");
+    }, true);
+    document.addEventListener("d8:lang", rqTexts);
+  }
+  function rqFromAddress() {
+    if (isAdminPage) return;
+    let type = null;
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.has("request")) { type = u.searchParams.get("request") || ""; u.searchParams.delete("request"); history.replaceState(history.state, "", u.pathname + u.search + u.hash); }
+      else if (u.hash === "#request") { type = ""; history.replaceState(history.state, "", u.pathname + u.search); }
+    } catch {}
+    if (type !== null) rqOpen(type);
+  }
+
   /* ------------------------------------------------------------ boot */
   function boot() {
     if (window.D8_DICT) D8.addDict(window.D8_DICT);
@@ -1194,6 +1406,7 @@
     renderFooter();
     D8.applyLang();
     D8.fillRev();
+    rqFromAddress();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
 })();

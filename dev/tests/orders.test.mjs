@@ -8,6 +8,9 @@ const OWNER = "d.eightdesigncenter@gmail.com";
 const owner = await signin(OWNER, "D.EIGHT");
 const keyCall = (path, opts = {}) => fetch(B + path, { ...opts, headers: { "X-Upload-Key": PW, "X-D8": "1", ...(opts.headers || {}) } });
 const sql = async (q) => (await fetch(B + "/__test/sql?q=" + encodeURIComponent(q))).json();
+// the duplicate check looks at orders received within the last 45 days: test orders dated in October are moved into (or out
+// of) that window by their received time only (code, day and reports stay as they are), so the checks hold on any date
+const receivedAgo = async (id, days) => (await (await fetch(B + "/__test/exec", { method: "POST", body: JSON.stringify({ sql: "UPDATE orders SET received_at = ? WHERE id = ?", params: [Date.now() - days * 86400e3, id] }) })).json()).changes;
 let r;
 
 // ---------- settings: online payment and automatic free trial are off until switched on
@@ -206,6 +209,11 @@ ok(r.status === 200 && r.data.customers.every((c) => !("billed" in c) && !("phon
 r = await ktv2("/api/orders/dupes?patient=john%20smith&customer=" + jake);
 ok(r.status === 403, "staff who cannot enter orders get no duplicate check");
 await owner("/api/staff", { method: "POST", body: { email: KTV2, role: "designer", perms: [...desPerms, "orders.edit"] } });
+const o1At = (await sql("SELECT received_at FROM orders WHERE id = " + o1.id))[0].received_at;
+await receivedAgo(o1.id, 50);
+r = await ktv2("/api/orders/dupes?patient=" + encodeURIComponent("John Smith") + "&customer=" + jake);
+ok(r.status === 200 && !(r.data.dupes || []).some((x) => x.code === o1.code), "an order received more than 45 days ago is not flagged");
+await receivedAgo(o1.id, 1);
 r = await ktv2("/api/orders/dupes?patient=" + encodeURIComponent("JOHN  smith") + "&customer=" + jake);
 // an order the KTV may not open is listed by code only: its id is 0 and its patient, KTV, doctor and clinic are blank
 const dj = (r.data.dupes || []).find((x) => x.code === o1.code);
@@ -215,6 +223,8 @@ r = await ktv2("/api/orders/dupes?patient=Nobody%20Here&customer=" + jake);
 ok(r.status === 200 && r.data.dupes.length === 0, "no false alarm for a new patient");
 r = await owner("/api/orders", { method: "POST", body: { customer_id: alls, received: day, patient: "Mai Anh", ref: "AS-7781", items: [{ product: "CR" }] } });
 const oRef = r.data.order;
+await receivedAgo(oRef.id, 1);
+await fetch(B + "/__test/exec", { method: "POST", body: JSON.stringify({ sql: "UPDATE orders SET received_at = ? WHERE id = ?", params: [o1At, o1.id] }) });
 r = await ktv2("/api/orders/dupes?ref=AS-7781&customer=" + alls);
 ok(r.data.dupes.length === 1 && r.data.dupes[0].code === oRef.code && r.data.dupes[0].match === "ref", "same customer case number found: " + oRef.code);
 r = await ktv2("/api/orders", { method: "POST", body: { customer_id: alls, received: day, patient: "mai anh", check_dupes: true, items: [{ product: "CR" }] } });

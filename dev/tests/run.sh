@@ -79,6 +79,13 @@ stop
 start TS=1
 run contact-ts    node dev/tests/contact.test.mjs
 run contact-ui-ts python3 dev/tests/contact_ui.py "$OUT/contact-ts"
+run request-ui-ts python3 dev/tests/request_ui.py "$OUT/request-ts" light
+stop
+
+# the "Request" form on every public page (a fresh server, so the day's message count starts at 0)
+start PAY=1
+run request-ui      python3 dev/tests/request_ui.py "$OUT/request" light
+run request-ui-dark python3 dev/tests/request_ui.py "$OUT/request-dark" dark
 stop
 
 # case files in an R2 bucket (FILES): kept with the case, legal pages say so
