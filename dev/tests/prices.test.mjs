@@ -181,4 +181,103 @@ ok(r.status === 405, "preview is read only (" + r.status + ")");
 r = await mgr("/api/my/preview/999999");
 ok(r.status === 404, "preview of an unknown customer: not found");
 
+// ---------- every price list uploaded (owner, 2026-12-12, before taking customers through the site): a second clinic on the
+// MID level with its own imported list and its own account, and a staff role with every permission that is not about money
+// or staff. The wall holds for all of them, and one customer never sees another's orders, files or prices.
+const CB = { own: "149.27", total: "298.54" };
+const emB = uniq("pb") + "@clinic.example", Bc = await signin(emB, "Clinic B");
+r = await key("/api/customers", { method: "POST", body: { name: uniq("Dr Other "), kind: "doctor", currency: "USD", tier: "mid" } });
+const cidB = r.data.customer.id;
+r = await key("/api/pricelist", { method: "POST", body: { target: "customer", customer_id: cidB, currency: "USD", items: PL(+CB.own) } });
+ok(r.status === 200, "customer B's own price list is imported");
+await key(`/api/customers/${cidB}/logins`, { method: "POST", body: { email: emB } });
+await key(`/api/customers/${cidB}/showprices`, { method: "POST", body: { on: true } });
+r = await key("/api/orders", { method: "POST", body: { customer_id: cidB, received: day, patient: "Other Patient", ref: "PB-1", items: [{ product: code, qty: 2 }] } });
+ok(r.status === 201 && r.data.order.total === +CB.total, "customer B's order at B's own price: " + (r.data.order && r.data.order.total));
+const oidB = r.data.order.id;
+await key("/api/orders/" + oidB, { method: "POST", body: { designer: ktvMail, qc: qcMail } });
+await fetch(`${B}/api/orders/${oidB}/files/PriceWallB/0`, { method: "PUT", headers: { ...ktv.headers, "Content-Type": "application/octet-stream" }, body: Buffer.alloc(1500, 2) });
+await ktv(`/api/orders/${oidB}/files`, { method: "POST", body: { files: [{ fid: "PriceWallB", name: "other.stl", size: 1500, stored: 1500, parts: 1, gz: 0 }], final: true } });
+const ALLC = { ...CUST, bOwn: CB.own, bTotal: CB.total };
+
+// a lead with every permission except money (billing.view / billing.edit / pricing.manage / techpay.manage) and staff.manage
+const MONEY = ["billing.view", "billing.edit", "pricing.manage", "techpay.manage", "staff.manage"];
+const staffPage = (await key("/api/staff")).data;
+const leadPerms = staffPage.perms.map((p) => p.key).filter((p) => !MONEY.includes(p));
+r = await key("/api/roles", { method: "POST", body: { roles: { ...staffPage.roles, lead_wall: { label: "Trưởng nhóm KTV", perms: leadPerms } } } });
+ok(r.status === 200 && r.data.roles.lead_wall, "a lead role with every permission but money and staff (" + leadPerms.length + " permissions)");
+const leadMail = uniq("pl") + "@team.example";
+await key("/api/staff", { method: "POST", body: { email: leadMail, role: "lead_wall" } });
+const lead = await signin(leadMail, "Lead No Money");
+const leadLeaks = [], leadRead = [];
+for (const p of [...pages(leadMail), "/api/orders/" + oidB, `/api/orders?customer=${cidB}&status=&limit=12`, "/api/customers/" + cidB, `/api/orders/${oidB}/chat?after=0&read=0`,
+  `/api/orders?q=PB-1`, `/api/orders/dupes?patient=${enc("Other Patient")}&customer=${cidB}`, "/api/orders/" + oidB + "/previews"]) {
+  const res = await fetch(B + p, { headers: lead.headers });
+  const text = await res.text();
+  if (res.status === 200) leadRead.push(p);
+  const bad = found(text, { ...ALLC, ...TECH });
+  if (bad.length) leadLeaks.push(p + " → " + bad.join(", "));
+}
+ok(leadRead.length >= 25, "the lead reads " + leadRead.length + " workspace pages");
+ok(!leadLeaks.length, "the lead sees no customer price, list or level price, nor any KTV's pay" + (leadLeaks.length ? " — LEAK " + leadLeaks.join(" | ") : ""));
+// what the lead may do with orders answers without money too
+r = await lead("/api/orders", { method: "POST", body: { customer_id: cidB, received: day, patient: "Lead Patient", items: [{ product: code, qty: 2 }] } });
+ok(r.status === 201 && !found(JSON.stringify(r.data), ALLC).length, "the lead enters an order for B: the answer carries no price (" + r.status + ")");
+const oidL = r.data.order && r.data.order.id;
+r = await lead("/api/orders/" + oidL, { method: "POST", body: { items: [{ product: code, qty: 1 }], note: "one less" } });
+ok(r.status === 200 && !found(JSON.stringify(r.data), ALLC).length, "the lead changes it: still no price (" + r.status + ")");
+for (const [p, b] of [["/api/pricelist", { target: "customer", customer_id: cidB, currency: "USD", items: PL(1) }], ["/api/prices", { customer: cidB, currency: "USD", items: [{ product: code, price: 1 }] }],
+  ["/api/techrates", { email: ktvMail, currency: "USD", items: [{ product: code, rate: 1 }] }], ["/api/import/prices", { rows: [] }], ["/api/payments", { order_id: oidB, day, amount: 1 }]]) {
+  r = await lead(p, { method: "POST", body: b });
+  ok(r.status === 403, "the lead cannot change money: " + p + " (" + r.status + ")");
+}
+await key("/api/orders/" + oidL, { method: "DELETE" });
+
+// a staff manager without money cannot hand money out, to anyone or to themself (only an owner can)
+const hrMail = uniq("ph") + "@team.example";
+await key("/api/staff", { method: "POST", body: { email: hrMail, role: "lead_wall", perms: [...leadPerms, "staff.manage"] } });
+const hr = await signin(hrMail, "Staff Manager");
+r = await hr("/api/staff", { method: "POST", body: { email: leadMail, role: "lead_wall", perms: [...leadPerms, "billing.view"] } });
+ok(r.status === 403, "a staff manager without prices cannot give a KTV billing.view (" + r.status + ")");
+r = await hr("/api/staff", { method: "POST", body: { email: hrMail, role: "admin" } });
+ok(r.status === 403, "...nor make themself an admin (" + r.status + ")");
+r = await hr("/api/roles", { method: "POST", body: { roles: { ...staffPage.roles, lead_wall: { label: "Trưởng nhóm KTV", perms: leadPerms },
+  designer: { ...staffPage.roles.designer, perms: [...staffPage.roles.designer.perms, "billing.view"] } } } });
+ok(r.status === 403, "...nor add billing.view to the KTV role (" + r.status + ")");
+r = await hr("/api/staff", { method: "POST", body: { email: mgrMail, role: "designer" } });
+ok(r.status === 403, "...nor change an account that has more permissions than they do (" + r.status + ")");
+r = await hr("/api/staff/" + enc(mgrMail), { method: "DELETE" });
+ok(r.status === 403, "...nor remove it (" + r.status + ")");
+const newKtv = uniq("pn") + "@team.example";
+r = await hr("/api/staff", { method: "POST", body: { email: newKtv, role: "designer" } });
+ok(r.status === 200, "a staff manager still adds a KTV with the KTV role (" + r.status + ")");
+r = await (await signin(newKtv, "New KTV"))("/api/me");
+ok(r.data.user && r.data.user.perms.length && !r.data.user.perms.some((p) => MONEY.includes(p)), "the new KTV has no money permission");
+r = await key("/api/staff", { method: "POST", body: { email: newKtv, role: "designer", perms: ["cases.design", "billing.view"] } });
+ok(r.status === 200, "an owner can still give any permission");
+await key("/api/staff/" + enc(newKtv), { method: "DELETE" });
+
+// one customer never reaches another's order, file or prices
+for (const p of ["/api/my/orders/" + oidB, `/api/my/orders/${oidB}/files/PriceWallB`]) {
+  const res = await fetch(B + p, { headers: A.headers });
+  ok(res.status === 404 || res.status === 403, "customer A cannot open customer B's " + p.split("/").slice(3).join("/") + " (" + res.status + ")");
+}
+ok(!(await A("/api/my/orders")).data.items.some((x) => x.id === oidB), "customer A's list does not have B's order");
+cleaks = await scanCustomer({ bOwn: CB.own, bTotal: CB.total });
+ok(!cleaks.length, "customer A never sees B's prices" + (cleaks.length ? " — " + cleaks.join(" | ") : ""));
+r = await Bc("/api/my/orders/" + oidB);
+ok(r.status === 200 && r.data.order.charges && r.data.order.charges.total === +CB.total, "customer B sees their own order at their own price");
+const bLeaks = [];
+for (const p of ["/api/me", "/api/my/profile", "/api/my/jobs", "/api/my/orders", "/api/my/orders/" + oidB, "/api/config"]) {
+  const bad = found(await (await fetch(B + p, { headers: Bc.headers })).text(), { ...CUST, ...TECH });
+  if (bad.length) bLeaks.push(p + " → " + bad.join(", "));
+}
+ok(!bLeaks.length, "customer B (MID level) never sees A's prices, the list or level prices, or the KTV's pay" + (bLeaks.length ? " — " + bLeaks.join(" | ") : ""));
+
+// no other site can show the workspace or the portal inside a frame
+for (const p of ["/admin", "/portal", "/"]) {
+  const res = await fetch(B + p);
+  ok((res.headers.get("x-frame-options") || "").toUpperCase() === "SAMEORIGIN", p + " may only be framed by the site itself (X-Frame-Options " + res.headers.get("x-frame-options") + ")");
+}
+
 done();

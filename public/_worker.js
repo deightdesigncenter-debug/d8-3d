@@ -91,6 +91,10 @@ const PRIVATE_HEADERS = {
   // Google sign-in needs the page origin; cross-site requests get the origin only, never the path.
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "X-Content-Type-Options": "nosniff",
+  // no other site may show these pages inside a frame (a hidden workspace or portal under a fake page: "clickjacking")
+  "X-Frame-Options": "SAMEORIGIN",
+  // browsers keep to https for this site for a year (ignored on plain http, so the local emulator is not affected)
+  "Strict-Transport-Security": "max-age=31536000",
 };
 // The page for an address the site does not have: 404, never indexed, never the homepage.
 function notFoundPage() {
@@ -517,9 +521,12 @@ async function verifyGoogleIdToken(token, env) {
   return claims;
 }
 
+// Sign-in cookies (and the contact-form token) are signed with SESSION_SECRET when it is set (a long random value of its
+// own, so the admin password is not the signing key), else with a key made from UPLOAD_PASSWORD as before. Setting or
+// changing SESSION_SECRET signs everyone out once.
 let SESSION_KEY = { key: null, src: "" };
 async function sessionKey(env) {
-  const src = String(env.UPLOAD_PASSWORD);
+  const src = String(env.SESSION_SECRET && String(env.SESSION_SECRET).length >= 32 ? "s:" + env.SESSION_SECRET : env.UPLOAD_PASSWORD);
   if (SESSION_KEY.key && SESSION_KEY.src === src) return SESSION_KEY.key;
   const raw = await crypto.subtle.digest("SHA-256", te.encode("d8-session-v1:" + src));
   SESSION_KEY = { key: await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]), src };
@@ -531,7 +538,7 @@ function publicUser(s, staff) {
     roleLabel: staff ? staff.label : "", perms: staff ? [...staff.perms] : [] };
 }
 function staffWho(session, staff, keyOk, can) {
-  return session ? { email: session.email, name: session.name, staff: keyOk || !!staff, viaKey: keyOk, can }
+  return session ? { email: session.email, name: session.name, staff: keyOk || !!staff, viaKey: keyOk, owner: !!(staff && staff.owner), can }
     : { email: "", name: "D.EIGHT", staff: true, viaKey: true, can };
 }
 
@@ -822,6 +829,8 @@ function staffSees(who, j) {
   return who.can("cases.qc") && j.stage === "qc" && !j.qcBy;
 }
 
+// The permissions in `perms` that `who` does not hold (owners and the admin password hold every one).
+const notMine = (who, perms) => (who.viaKey || who.owner) ? [] : [...new Set(perms || [])].filter((p) => PERM_KEYS.includes(p) && !who.can(p));
 async function handleStaff(request, env, url, who) {
   const path = url.pathname, method = request.method;
   // names and roles of the team, for assignment lists (any staff member)
@@ -862,6 +871,11 @@ async function handleStaff(request, env, url, who) {
     if (email === who.email && b.active === false) return json({ error: "Bạn không thể tự khóa tài khoản của mình." }, 400);
     const map = await loadStaffMap(env, true);
     const prev = map[email];
+    // a staff manager who is not an owner gives only permissions they have themselves, and does not change an account
+    // that has more than they do: nobody without "billing.view" can hand out prices, to others or to themself
+    const over = notMine(who, perms || roles[b.role].perms);
+    if (over.length) return json({ error: "Bạn không thể cấp quyền mà chính bạn không có: " + over.join(", ") + "." }, 403);
+    if (prev && roles[prev.role] && notMine(who, Array.isArray(prev.perms) ? prev.perms : roles[prev.role].perms).length) return json({ error: "Tài khoản này có quyền cao hơn bạn, chỉ chủ tài khoản sửa được." }, 403);
     const rec = { email, role: b.role, perms, name: clip(b.name, 80) || (prev && prev.name) || "", active: b.active !== false,
       added: (prev && prev.added) || Date.now(), by: (prev && prev.by) || who.email || "password", updated: Date.now() };
     map[email] = rec;
@@ -873,7 +887,8 @@ async function handleStaff(request, env, url, who) {
     const email = decodeURIComponent(m[1]).toLowerCase();
     if (conf(env).admins.includes(email)) return json({ error: "Không xóa được tài khoản chủ." }, 400);
     if (email === who.email) return json({ error: "Bạn không thể tự xóa mình." }, 400);
-    const map = await loadStaffMap(env, true);
+    const map = await loadStaffMap(env, true), roles = await loadRoles(env), prev = map[email];
+    if (prev && roles[prev.role] && notMine(who, Array.isArray(prev.perms) ? prev.perms : roles[prev.role].perms).length) return json({ error: "Tài khoản này có quyền cao hơn bạn, chỉ chủ tài khoản xóa được." }, 403);
     delete map[email];
     await saveStaffMap(env, map);
     return json({ ok: true });
@@ -889,8 +904,15 @@ async function handleStaff(request, env, url, who) {
     }
     if (!out.admin) out.admin = { label: DEFAULT_ROLES.admin.label, perms: PERM_KEYS };
     const used = new Set((await listStaffRecords(env)).map((r) => r.role));
-    for (const k of Object.keys(await loadRoles(env))) {
+    const had = await loadRoles(env);
+    for (const k of Object.keys(had)) {
       if (!out[k] && used.has(k)) return json({ error: "Vai trò \"" + k + "\" đang có người dùng, chuyển họ sang vai trò khác trước khi xóa." }, 400);
+    }
+    // a staff manager who is not an owner adds to a role only permissions they have themselves (the admin role stays all)
+    for (const [k, r] of Object.entries(out)) {
+      if (k === "admin") continue;
+      const over = notMine(who, r.perms.filter((p) => !(had[k] && had[k].perms.includes(p))));
+      if (over.length) return json({ error: "Bạn không thể thêm vào vai trò \"" + r.label + "\" quyền mà chính bạn không có: " + over.join(", ") + "." }, 403);
     }
     // the person saving must keep staff.manage through their role
     const me = await staffFor(env, who.email);

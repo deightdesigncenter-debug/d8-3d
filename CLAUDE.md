@@ -140,6 +140,14 @@ The owner wants the site to run without errors or jank, and every new feature ch
 - A D1 binding under another name than `DB` is picked up too (`withDb`, found by the methods on its prototype chain — never
   by reading properties, because service bindings like `ASSETS` answer any property as an RPC stub); `/api/book/status`
   lists the bindings (staff.manage only). Local: `DB_AS=name` binds the mock that way; the mock `ASSETS` behaves like an RPC stub.
+- Security review before taking customers through the site (2026-12-12): a staff manager who is not an owner (`notMine`) can
+  only grant permissions they hold, and cannot change or remove an account that has more (so nobody without billing.view
+  hands out prices; staff.manage alone no longer means "can become admin"). Sign-in cookies and the contact token are signed
+  with `SESSION_SECRET` (≥ 32 characters) when set, else with a key from `UPLOAD_PASSWORD` (keep it long and random: it is
+  the admin password and, without SESSION_SECRET, the signing key). Every page carries `X-Frame-Options: SAMEORIGIN` and
+  HSTS. Tests: `prices.test.mjs` (second customer on MID with its own imported list, a "lead" role with every non-money
+  permission reading ~35 pages and writing orders, the escalation guard, customer-to-customer isolation, frame header) and
+  `xss_ui.py` (markup typed by a customer / visitor in every field stays text on every workspace and portal page).
 - KTV privacy (owner's rule, `dev/tests/privacy.test.mjs` with two KTVs): a KTV sees only what is assigned to them; `/api/staff/team`
   leaves out the other KTVs for a KTV who does not run the team; 3D links carry their maker (`u`) and are listed / deleted
   only by them unless `links.all`; `/api/settings` needs staff.manage or billing.edit.

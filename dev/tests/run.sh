@@ -86,6 +86,8 @@ stop
 start PAY=1
 run request-ui      python3 dev/tests/request_ui.py "$OUT/request" light
 run request-ui-dark python3 dev/tests/request_ui.py "$OUT/request-dark" dark
+# what customers and visitors type is shown as text everywhere (no script runs in the workspace or the portal)
+run xss-ui          python3 dev/tests/xss_ui.py "$OUT/xss"
 stop
 
 # case files in an R2 bucket (FILES): kept with the case, legal pages say so
