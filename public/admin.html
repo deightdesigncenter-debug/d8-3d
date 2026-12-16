@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700&family=Noto+Serif+Display:wdth,wght@75..85,300..400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/brand.css?v=2026-12-05.1">
-<link rel="stylesheet" href="/case.css?v=2026-10-31.1">
+<link rel="stylesheet" href="/case.css?v=2026-12-17.1">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" defer></script>
 <style>
   body { background: var(--paper); }
@@ -632,6 +632,19 @@
   .lm-out { display: grid; gap: 12px; }
   .lm-out[hidden] { display: none; }
   .lm-stagewrap .hint { margin-top: 6px; }
+  /* the link panel (3D links page and order page): one column when its own box is narrow (the order page's main column) */
+  .lp { container-type: inline-size; }
+  .lp .snap-box .lm-stage[hidden], .lp-pick[hidden] { display: none; }
+  .lp-pick { display: grid; gap: 10px; justify-items: start; padding: 16px; border: 1px dashed var(--field); border-radius: 12px; }
+  .lp-pick .hint { margin: 0; }
+  @container (max-width: 760px) {
+    .lp .result { grid-template-columns: minmax(0, 1fr); padding: 22px; }
+    .lp .qr { justify-self: start; }
+    .lp .message, .lp .snap-box, .lp .msg-price-row { grid-template-columns: minmax(0, 1fr); }
+    .lp .result .url { font-size: 17px; }
+  }
+  .o-lp { margin-top: 14px; }
+  .o-lp[hidden] { display: none; }
   @media (min-width: 641px) { .pt-steps.o-steps { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
   @media (max-width: 1099px) {
     .of { grid-template-columns: 1fr; }
@@ -678,12 +691,12 @@
 </style>
 <script src="/shell.js?v=2026-12-05.1" defer></script>
 <script src="/xlsx.js?v=2026-10-26.2" defer></script>
-<script src="/orders.js?v=2026-11-25.2" defer></script>
+<script src="/orders.js?v=2026-12-17.1" defer></script>
 <script src="/books.js?v=2026-11-25.4" defer></script>
 <script src="/tech.js?v=2026-10-26.2" defer></script>
 <script src="/viewer3d.js?v=2026-11-25.1" defer></script>
-<script src="/snap.js?v=2026-11-26.2" defer></script>
-<script src="/admin.js?v=2026-12-05.1" defer></script>
+<script src="/snap.js?v=2026-12-17.1" defer></script>
+<script src="/admin.js?v=2026-12-17.1" defer></script>
 </head>
 <body data-page="admin">
 <div id="d8-header"></div>
@@ -800,40 +813,7 @@
           <div class="progress" id="progress" hidden><div class="progress-bar"><i id="progressFill"></i></div><p id="progressText"></p></div>
         </div>
         <p class="error" id="uploadError" hidden></p>
-        <div id="result" hidden aria-live="polite">
-          <div class="result on-navy">
-            <div>
-              <span class="eyebrow"><i></i>Link đã sẵn sàng</span>
-              <a class="url" id="resUrl" target="_blank" rel="noopener"></a>
-              <p class="sub" id="resSub"></p>
-              <div class="btns">
-                <button class="btn btn-secondary" id="copyLink">Sao chép link</button>
-                <a class="btn btn-light" id="openLink" target="_blank" rel="noopener">Mở thử</a>
-                <button class="btn btn-light" id="copyMsg">Sao chép tin nhắn gửi bác sĩ</button>
-              </div>
-            </div>
-            <div class="qr" id="qrBox" hidden><div class="code" id="qrCode"></div><a id="qrDownload" download>Tải ảnh QR</a></div>
-          </div>
-          <div class="msg-price" id="msgPriceBox" hidden>
-            <div class="msg-price-row">
-              <div class="msg-price-amt"><label class="field-label" for="msgPrice">Tổng chi phí case <span class="opt">(thêm một dòng vào tin nhắn; để trống thì không có dòng này)</span></label>
-                <div class="msg-price-in"><input class="input" type="text" id="msgPrice" inputmode="decimal" autocomplete="off" maxlength="20" placeholder="Tổng tiền ca này là bao nhiêu?"><select class="input" id="msgCur" aria-label="Tiền tệ"><option value="USD">USD</option><option value="VND">VND</option></select></div></div>
-              <div class="msg-price-ord" id="msgOrdWrap" hidden><label class="field-label" for="msgOrd">Đơn của ca này</label><select class="input" id="msgOrd"></select></div>
-            </div>
-            <p class="hint" id="msgPriceHint"></p>
-          </div>
-          <div class="message">
-            <figure><figcaption><span class="chip">Tiếng Anh · được sao chép</span></figcaption><pre id="msgEn"></pre></figure>
-            <figure class="vi"><figcaption><span class="chip">Tiếng Việt · để bạn đọc lại</span></figcaption><pre id="msgVi"></pre></figure>
-          </div>
-          <div class="snap-box" id="snapBox" hidden>
-            <div><span class="field-label">Ảnh xem trước khi gửi link</span>
-              <div class="lm-card"><div class="lm-card-img"><img id="snapImg" alt="Ảnh xem trước"></div><div class="lm-card-tx"><b id="snapT"></b><span id="snapD"></span><small id="snapHost"></small></div></div>
-              <div class="wf-actions"><button class="btn small" type="button" id="snapTake" disabled>Chụp góc này</button><button class="btn small" type="button" id="snapDef">Dùng ảnh mặc định</button></div>
-              <p class="hint" id="snapSay"></p></div>
-            <div><span class="field-label">Thiết kế (xoay tới góc đẹp rồi bấm Chụp góc này)</span><div class="lm-stage" id="snapStage"></div></div>
-          </div>
-        </div>
+        <div id="result" hidden aria-live="polite"></div>
       </section>
       <section class="card" aria-labelledby="listTitle">
         <div class="card-head">

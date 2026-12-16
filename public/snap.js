@@ -170,9 +170,11 @@
     return { title: (who + " - " + (ROUND[round] || "Design " + (round + 1))).slice(0, 120),
       desc: ["Code: " + o.code, o.clinic || o.customer_name, o.doctor].filter(Boolean).join(" | ").slice(0, 200) };
   };
-  // host: element; opts: { order, onDone(link) }; without an order the title/description are typed in.
+  // host: element; opts: { order, previews, onDone(link, file) }; without an order the title/description are typed in.
+  // The page shows the made link in its link panel (D8.linkPanel: message to the doctor, QR, preview picture and its angle).
   D8.linkMaker = function (host, opts = {}) {
-    const o = opts.order || null, round = (opts.previews || []).length;
+    const o = opts.order || null;
+    let round = (opts.previews || []).length;
     const t0 = o ? D8.ogText(o, round, true) : { title: "", desc: "" };
     host.innerHTML = `<div class="lm">
       <div class="lm-row"><label class="btn small lm-file">Chọn file HTML exocad<input type="file" accept=".html,.htm,text/html" hidden></label><span class="lm-name muted">Chưa chọn file</span></div>
@@ -184,17 +186,11 @@
       </div>
       <div class="wf-actions"><button class="btn btn-primary small" type="button" data-go disabled>Tạo link 3D</button></div>
       <div class="progress block" hidden><div class="progress-bar"><i></i></div><p></p></div>
-      <p class="error" hidden></p>
-      <div class="lm-out" hidden>
-        <div class="lm-stagewrap"><div class="lm-stage" aria-label="Xem trước 3D để chụp ảnh"></div><p class="hint lm-tip">Xoay mô hình trong khung này tới góc đẹp rồi bấm <b>Chụp góc này</b>.</p></div>
-        <div class="lm-card"><div class="lm-card-img"><img alt="Ảnh xem trước"></div><div class="lm-card-tx"><b class="lm-card-t"></b><span class="lm-card-d"></span><small>${esc(location.host)}</small></div></div>
-        <div class="wf-actions"><button class="btn small" type="button" data-snap disabled>Chụp góc này</button><button class="btn small" type="button" data-def>Dùng ảnh mặc định</button><button class="btn small" type="button" data-copy>Sao chép link</button><a class="btn small" data-open target="_blank" rel="noopener">Mở link</a></div>
-        <p class="hint lm-status"></p>
-      </div></div>`;
+      <p class="error" hidden></p></div>`;
     const q = (s) => host.querySelector(s);
-    const input = q('input[type="file"]'), go = q("[data-go]"), prog = q(".progress"), err = q(".error"), out = q(".lm-out");
+    const input = q('input[type="file"]'), go = q("[data-go]"), prog = q(".progress"), err = q(".error");
     const title = q('[data-k="title"]'), desc = q('[data-k="desc"]'), pt = q('[data-k="pt"]');
-    let file = null, link = null, snap = null, dirty = false;
+    let file = null, dirty = false;
     if (pt) pt.addEventListener("change", () => { if (!dirty) title.value = D8.ogText(o, round, pt.checked).title; });
     title.addEventListener("input", () => { dirty = true; });
     input.addEventListener("change", () => {
@@ -202,48 +198,22 @@
       q(".lm-name").textContent = file ? file.name + " · " + D8.size(file.size) : "Chưa chọn file";
       go.disabled = !file;
     });
-    const say = (t) => { q(".lm-status").textContent = t; };
-    const setCard = (src) => { q(".lm-card-img img").src = src; q(".lm-card-t").textContent = title.value || "3D design preview"; q(".lm-card-d").textContent = desc.value || "D.EIGHT DESIGN CENTER"; };
-    const upload = async (blob) => {
-      const r = await fetch(`/api/cases/${link.id}/og`, { method: "PUT", headers: { ...D8.authHeaders(), "Content-Type": "image/jpeg" }, body: blob, credentials: "same-origin" });
-      if (!r.ok) { let m = ""; try { m = (await r.json()).error; } catch {} throw new Error(m || "Không lưu được ảnh xem trước."); }
-    };
-    const useShot = async (url) => {
-      const blob = await D8.snap.compose(url);
-      setCard(URL.createObjectURL(blob));
-      await upload(blob);
-    };
     go.addEventListener("click", async () => {
       if (!file) return;
       err.hidden = true; D8.busy(go, true); prog.hidden = false;
       const bar = prog.querySelector("i"), txt = prog.querySelector("p");
       const days = (host.querySelector('input[type="radio"]:checked') || {}).value || "30";
+      const used = file;
       try {
-        link = await D8.ws.createLink(file, title.value.trim() || (o ? o.code : ""), days, (p, t) => { bar.style.width = Math.round(p * 100) + "%"; txt.textContent = t; },
+        const link = await D8.ws.createLink(used, title.value.trim() || (o ? o.code : ""), days, (p, t) => { bar.style.width = Math.round(p * 100) + "%"; txt.textContent = t; },
           { title: title.value.trim(), desc: desc.value.trim(), orderId: o ? o.id : 0 });
-        prog.hidden = true; out.hidden = false; D8.done(go, "Đã tạo link");
-        q("[data-open]").href = link.url;
-        if (opts.onDone) Promise.resolve(opts.onDone(link)).catch((e2) => D8.toast(e2.message));
-        setCard("/og/" + link.id + ".jpg");
-        say("Đang mở thiết kế để chụp ảnh xem trước…");
-        snap = D8.snap.open(file, q(".lm-stage"));
-        const r = await snap.ready;
-        if (!r.exocad) { say("File không phải bản xem trước exocad: dùng ảnh mặc định của D.EIGHT."); await useShot(""); return; }
-        const s = await D8.snap.take(snap, 30000);
-        if (s.url) { await useShot(s.url); say("Đã lưu ảnh xem trước. Muốn góc khác: xoay mô hình rồi bấm Chụp góc này."); }
-        else { await useShot(""); say("Chưa chụp được 3D (" + D8.snap.why(s) + "), đang dùng ảnh mặc định. Khi mô hình hiện trong khung, bấm Chụp góc này."); }
-        q("[data-snap]").disabled = false;
+        prog.hidden = true; D8.done(go, "Đã tạo link");
+        if (opts.onDone) await Promise.resolve(opts.onDone(link, used)).catch((e2) => D8.toast(e2.message));
+        // ready for the next design of this order (the file stays readable: the picture is still being taken from it)
+        file = null; q(".lm-name").textContent = "Chưa chọn file"; round++;
+        if (o && !dirty) title.value = D8.ogText(o, round, pt ? pt.checked : true).title;
+        setTimeout(() => { go.disabled = !file; }, 1900);
       } catch (ex) { D8.busy(go, false); prog.hidden = true; err.textContent = ex.message; err.hidden = false; }
     });
-    q("[data-snap]").addEventListener("click", async (e) => {
-      const b = e.currentTarget; D8.busy(b, true);
-      try { const s = await D8.snap.take(snap, 4500); if (!s.url) throw new Error("Chưa chụp được: " + D8.snap.why(s) + ". Đợi mô hình hiện trong khung rồi bấm lại."); await useShot(s.url); D8.done(b, "Đã lưu ảnh"); say("Đã lưu ảnh xem trước theo góc này."); }
-      catch (ex) { D8.busy(b, false); D8.toast(ex.message); }
-    });
-    q("[data-def]").addEventListener("click", async (e) => {
-      const b = e.currentTarget; D8.busy(b, true);
-      try { await useShot(""); D8.done(b, "Đã dùng"); say("Đang dùng ảnh mặc định của D.EIGHT."); } catch (ex) { D8.busy(b, false); D8.toast(ex.message); }
-    });
-    q("[data-copy]").addEventListener("click", async (e) => { try { await navigator.clipboard.writeText(link.url); D8.done(e.currentTarget, "Đã chép"); } catch { D8.toast(link.url); } });
   };
 })();

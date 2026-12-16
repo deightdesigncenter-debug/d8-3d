@@ -92,6 +92,8 @@
 .pv + .pv { margin-top: 10px; }
 .pv .ic { flex: 0 0 auto; width: 42px; height: 42px; border-radius: 10px; background: var(--brand); color: var(--on-brand-2); display: flex; align-items: center; justify-content: center; }
 .pv .tx { flex: 1; min-width: 0; }
+.pv .tx b { overflow-wrap: anywhere; }
+@media (max-width: 640px) { .pv { flex-wrap: wrap; } .pv .tx { flex-basis: calc(100% - 56px); } }
 .pv b { display: block; color: var(--navy); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pv small { color: var(--muted); }
 .approve { margin-top: 18px; padding: 20px; border-radius: 14px; background: var(--steel-100); display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }

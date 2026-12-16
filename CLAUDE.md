@@ -111,6 +111,12 @@ The owner wants the site to run without errors or jank, and every new feature ch
   stats). No price-list page for customers yet (owner: later, when there are more customers). `dev/tests/prices.test.mjs`
   gives every price a number found nowhere else and reads ~38 workspace pages as the KTV, the QC and another KTV, and the
   portal pages as the customer, before and after "show prices": keep it green and add new pages to its list.
+- Link panel (owner's request 2026-12-17): `D8.linkPanel(root, prefix)` in `admin.js` draws the link, QR, case-total box, EN / VI
+  message with copy, and the preview picture with its angle; ids are prefix + name ("" on the 3D links page, so its ids stay
+  `msgEn`, `snapTake`…; "o-" on the order page). The order page's "Link xem 3D" card has "Tin nhắn & ảnh" per link (details from
+  `GET /api/orders/<id>/previews`, links.manage or cases.deliver) and `D8.linkMaker` hands a new link + its file to the panel.
+  A link made before has no file here: "Chọn file HTML exocad" opens the same file on this computer to pick the angle again.
+  Tests: `orders_ui.py` (3D links page and order page, KTV without price, phone).
 - 3D link message to the doctor (owner's request 2026-11-26): for staff with billing.view a "Tổng chi phí case" box above the
   EN / VI messages adds "Total for this case: US$…" (VI "Tổng chi phí ca này: …"; 0 = "no charge"; empty = no line). The amount
   comes from the link's order (`orderId`), else from orders whose patient or reference matches the case name (MichaelRomero =

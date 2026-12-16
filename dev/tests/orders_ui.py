@@ -581,6 +581,68 @@ with sync_playwright() as p:
         ok(btn is not None and not kp.is_visible("#msgPriceBox") and "Total for this case" not in text(kp, "#msgEn") and "Tổng chi phí" not in text(kp, "#msgVi"), "KTV: no case total box, no total in the message")
     else:
         ok(st_k in (401, 403), "KTV may not make links here (" + str(st_k) + ")")
+    # the 3D links page: a link made before shows the message and lets the angle be chosen again from the same file
+    op.goto(B + "/admin#links"); op.wait_for_timeout(1200)
+    row = op.locator("#cases li", has_text="CHUANG TSUNG WEI").first
+    row.locator('[data-act="qr"]').click(); op.wait_for_timeout(800)
+    ok(op.is_visible("#snapBox") and op.is_visible("#snapPick") and not op.is_visible("#snapStage"), "3D links page, a link made before: picture card and 'choose the file again' to pick a new angle")
+
+    # the order page shows the same panel (owner's request 2026-12-17): message to the doctor with the total, copy, QR,
+    # the preview picture and its angle, for a link made before (choose the file again) and for a new one
+    COPY = "async (id) => { const b = document.getElementById(id); let t = ''; const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = async (s) => { t = s; }; b.click(); await new Promise(r => setTimeout(r, 300)); navigator.clipboard.writeText = w; return t; }"
+    op.goto(B + "/admin#orders/" + OID); op.wait_for_timeout(1500)
+    op.click(f'#oLinks [data-lp="{lid}"]'); op.wait_for_timeout(900)
+    ok(op.is_visible("#oLinkPanel") and lid in text(op, "#o-resUrl"), "order page: 'Tin nhắn & ảnh' opens the link panel for that link")
+    for _ in range(20):
+        if op.input_value("#o-msgPrice"): break
+        op.wait_for_timeout(250)
+    ok("Total for this case: " + want in text(op, "#o-msgEn") and "Tổng chi phí ca này: " + want in text(op, "#o-msgVi") and lid in text(op, "#o-msgEn"), "order page: the message to the doctor with the link and the case total")
+    copied = op.evaluate(COPY, "o-copyMsg")
+    ok(copied.startswith("Hi Dr.") and lid in copied and "Total for this case: " + want in copied, "order page: 'Sao chép tin nhắn gửi bác sĩ' copies the English message")
+    ok(op.is_visible("#o-snapPick") and op.is_disabled("#o-snapTake"), "order page, a link made before: choose the HTML file again to pick the angle")
+    op.set_input_files("#o-snapFile", EXO)
+    for _ in range(30):
+        if not op.is_disabled("#o-snapTake"): break
+        op.wait_for_timeout(400)
+    ok(op.is_visible("#o-snapStage") and not op.is_disabled("#o-snapTake"), "order page: the design opens to be rotated: " + text(op, "#o-snapSay"))
+    op.click("#o-snapDef"); op.wait_for_timeout(1200)
+    op.click("#o-snapTake")
+    for _ in range(30):
+        if "theo góc này" in text(op, "#o-snapSay"): break
+        op.wait_for_timeout(300)
+    r3 = op.request.get(B + "/og/" + lid + ".jpg")
+    ok("theo góc này" in text(op, "#o-snapSay") and r3.body() != default.body(), "order page: 'Chụp góc này' saves the angle as the link's picture")
+    op.locator("#oLinkPanel").evaluate("e => e.scrollIntoView({block: 'start'})"); op.wait_for_timeout(200)
+    op.locator("#oLinkPanel").screenshot(path=f"{OUT}/order-link-panel.png")
+    # a new link from the order page: the panel opens on it and takes the picture by itself
+    n0 = op.locator("#oLinks .pv").count()
+    op.set_input_files('#oLinkNew input[type="file"]', EXO); op.wait_for_timeout(300)
+    op.click("#oLinkNew [data-go]")
+    for _ in range(40):  # the panel moves to the new link, then its picture is taken by itself
+        if lid not in text(op, "#o-resUrl") and ("Muốn góc khác" in text(op, "#o-snapSay") or "mặc định" in text(op, "#o-snapSay")): break
+        op.wait_for_timeout(500)
+    nid = text(op, "#o-resUrl").rsplit("/", 1)[-1]
+    ok(nid and nid != lid and "Đã lưu ảnh" in text(op, "#o-snapSay"), "order page, new link: the panel shows it and the picture is taken: " + text(op, "#o-snapSay"))
+    op.wait_for_timeout(800)
+    ok(op.locator("#oLinks .pv").count() == n0 + 1 and op.locator(f'#oLinks [data-lp="{nid}"]').count() == 1, "the new link joins the order's list, with its own message button")
+    ok("design" in text(op, "#o-msgEn").lower() and nid in text(op, "#o-msgEn"), "the message is for the new link")
+    st, od2 = op.evaluate(API, ["/api/orders/" + OID])
+    ok(nid in od2["order"]["previews"], "the new link is attached to the order")
+    vp = op.viewport_size
+    op.set_viewport_size({"width": 390, "height": 844}); op.wait_for_timeout(400)
+    wide = op.evaluate("() => { const e = document.getElementById('oLinkPanel'); return e.scrollWidth <= e.clientWidth + 1; }")
+    ok(wide, "phone: the order page's link panel fits the screen")
+    op.locator("#oLinkPanel").screenshot(path=f"{OUT}/order-link-panel-phone.png")
+    op.set_viewport_size(vp); op.wait_for_timeout(200)
+    # the KTV of the order: the same panel, never a price
+    kp.goto(B + "/admin#orders/" + OID); kp.wait_for_timeout(1500)
+    kb = kp.query_selector(f'#oLinks [data-lp="{lid}"]')
+    if kb:
+        kb.click(); kp.wait_for_timeout(1200)
+        ok(kp.is_visible("#oLinkPanel") and not kp.is_visible("#o-msgPriceBox") and "Total for this case" not in text(kp, "#o-msgEn") and lid in text(kp, "#o-msgEn"),
+           "KTV on the order page: the message to the doctor, no total, no price box")
+    else:
+        ok(kp.query_selector("#oLinks") is None, "KTV on the order page: no 3D link card")
 
 
     # the owner's report 2026-11-26 (a preview with no design): with the browser zoomed out (devicePixelRatio < 1) exocad's

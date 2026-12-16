@@ -569,7 +569,8 @@
         <div class="wf-actions"><button class="btn btn-primary small" type="submit">Lưu khoản thu</button></div></form>
       <a class="hint" href="#cust/${o.customer_id}">Sổ thanh toán của khách ›</a></section>` : "";
     const linkCard = can("links.manage") || can("cases.deliver") ? `<section class="card"><div class="card-head-row"><h2 class="h-caps">Link xem 3D</h2></div>
-      <div id="oLinks">${(o.previews || []).length ? o.previews.map((pid) => `<div class="pv"><span class="ic">${D8.ORDER_ICON.next}</span><div class="tx"><b>${esc(location.origin + "/v/" + pid)}</b></div><a class="btn small" href="/v/${esc(pid)}" target="_blank" rel="noopener">Mở</a><button class="btn small" type="button" data-copy="${esc(pid)}">Sao chép</button></div>`).join("") : ""}</div>
+      <div id="oLinks">${(o.previews || []).map(pvRow).join("")}</div>
+      <div class="o-lp" id="oLinkPanel" hidden></div>
       ${portal ? `<p class="hint"><a href="#jobs/${esc(o.job_id)}">Mở trang ca ›</a></p>` : `<div id="oLinkNew"></div>`}</section>` : "";
     const chatCard = can("cases.notes") ? `<section class="card o-chat-card"><div class="card-head-row"><h2 class="h-caps">Chat nội bộ · ${esc(o.code)}</h2></div>
       <div id="oChat"></div></section>` : "";
@@ -631,13 +632,31 @@
         D8.toast("Đã ghi nhận khoản thu."); drawOrder(o.id);
       } catch (err) { D8.busy(b, false); D8.toast(err.message); }
     });
+    // the 3D links of this order: the same panel as the 3D links page (message to the doctor, QR, preview picture and its angle)
+    let oLP = null, linkInfo = null;
+    const linkPanel = () => (oLP = oLP || ($("oLinkPanel") && D8.linkPanel ? D8.linkPanel($("oLinkPanel"), "o-") : null));
+    const openLink = async (pid, btn) => {
+      const p = linkPanel(); if (!p) return;
+      D8.busy(btn, true);
+      try {
+        linkInfo = linkInfo || (await api("/api/orders/" + o.id + "/previews")).items || [];
+        const it = linkInfo.find((x) => x.id === pid);
+        if (!it) throw new Error("Link này đã hết hạn hoặc đã bị xóa.");
+        D8.busy(btn, false); p.show(it, null);
+      } catch (err) { D8.busy(btn, false); D8.toast(err.message); }
+    };
+    const wirePv = (root) => root.querySelectorAll("[data-lp]").forEach((b) => b.addEventListener("click", () => openLink(b.dataset.lp, b)));
+    if ($("oLinks")) wirePv($("oLinks"));
     $("p-order").querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => { try { await navigator.clipboard.writeText(location.origin + "/v/" + b.dataset.copy); D8.done(b, "Đã chép"); } catch { D8.toast(location.origin + "/v/" + b.dataset.copy); } }));
-    if ($("oLinkNew") && D8.linkMaker) D8.linkMaker($("oLinkNew"), { order: o, previews: o.previews || [], onDone: async (link) => {
+    if ($("oLinkNew") && D8.linkMaker) D8.linkMaker($("oLinkNew"), { order: o, previews: o.previews || [], onDone: async (link, file) => {
+      const p = linkPanel();
+      if (p) p.show(link, file); // the picture is taken while the link is being attached
+      if (linkInfo) linkInfo.push(link);
       const r = await post("/previews", { linkId: link.id });
       cur = { ...cur, order: r.order };
-      const row = document.createElement("div"); row.className = "pv";
-      row.innerHTML = `<span class="ic">${ICON.next}</span><div class="tx"><b>${esc(link.url)}</b></div><a class="btn small" href="${esc(link.url)}" target="_blank" rel="noopener">Mở</a>`;
-      $("oLinks").appendChild(row);
+      const box = document.createElement("div"); box.innerHTML = pvRow(link.id);
+      const row = box.firstElementChild; $("oLinks").appendChild(row); wirePv(row);
+      row.querySelector("[data-copy]").addEventListener("click", async (e) => { try { await navigator.clipboard.writeText(link.url); D8.done(e.currentTarget, "Đã chép"); } catch { D8.toast(link.url); } });
     } });
     if ($("oSent")) drawSent(o, d);
     if ($("oChat")) {
@@ -646,6 +665,10 @@
       D8.orderChat($("oChat"), o.id, { canSend: !!(d.portal && d.portal.canSend) });
     }
   }
+
+  // one 3D link of an order: open, copy, and the panel with the message to the doctor and the preview picture
+  const pvRow = (pid) => `<div class="pv" data-pv="${esc(pid)}"><span class="ic">${D8.ORDER_ICON.next}</span><div class="tx"><b>${esc(location.origin + "/v/" + pid)}</b></div>
+    <a class="btn small" href="/v/${esc(pid)}" target="_blank" rel="noopener">Mở</a><button class="btn small" type="button" data-copy="${esc(pid)}">Sao chép</button><button class="btn small" type="button" data-lp="${esc(pid)}">Tin nhắn &amp; ảnh</button></div>`;
 
   /* ------------------------------------------------------------ files sent to the customer */
   // The customer sees and downloads them in the portal at once; the KTV of the order (or whoever may deliver) sends them,

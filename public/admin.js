@@ -1180,11 +1180,10 @@
       const used = file, ord = linkOrder;
       const data = await createLink(file, $("label").value.trim(), selectedDays(), setProgress, { title: $("label").value.trim(), desc: $("ogDesc") ? $("ogDesc").value.trim() : "", orderId: ord ? ord.id : 0 });
       pending.set(data.id, data);
-      showResult(data);
+      LP.show(data, used);
       resetForm();
       refreshList();
       if (ord) api(`/api/orders/${ord.id}/previews`, { method: "POST", body: { linkId: data.id } }).then(() => D8.toast("Đã gắn link vào đơn " + ord.code + ".")).catch((e) => D8.toast(e.message));
-      snapFor(used, data);
     } catch (err) { showUploadError(err.message); $("create").disabled = !file; }
     finally { busy = false; setTimeout(() => { $("progress").hidden = true; }, 1200); }
   });
@@ -1198,36 +1197,7 @@
     $("create").disabled = true;
   }
 
-  // preview picture for chat apps: capture the design, frame it, upload it
-  let snapCtl = null, linkOrder = null;
-  async function snapFor(f, item) {
-    if (!D8.snap || !$("snapBox")) return;
-    if (snapCtl) { snapCtl.destroy(); snapCtl = null; }
-    const box = $("snapBox"), say = (t) => { $("snapSay").textContent = t; };
-    box.hidden = false; $("snapStage").innerHTML = ""; $("snapImg").src = "/og/" + item.id + ".jpg";
-    $("snapT").textContent = item.title || item.label || "3D design preview"; $("snapD").textContent = item.desc || "D.EIGHT DESIGN CENTER"; $("snapHost").textContent = location.host;
-    const put = async (url) => {
-      const blob = await D8.snap.compose(url);
-      $("snapImg").src = URL.createObjectURL(blob);
-      const r = await fetch(`/api/cases/${item.id}/og`, { method: "PUT", headers: { ...D8.authHeaders(), "Content-Type": "image/jpeg" }, body: blob, credentials: "same-origin" });
-      if (!r.ok) throw new Error("Không lưu được ảnh xem trước.");
-    };
-    say("Đang mở thiết kế để chụp ảnh xem trước…");
-    $("snapTake").disabled = true;
-    const ctl = snapCtl = D8.snap.open(f, $("snapStage"));
-    $("snapTake").onclick = async (e) => { const b = e.currentTarget; D8.busy(b, true); try { const s = await D8.snap.take(ctl, 4500); if (!s.url) throw new Error("Chưa chụp được: " + D8.snap.why(s) + ". Đợi mô hình hiện trong khung rồi bấm lại."); await put(s.url); D8.done(b, "Đã lưu ảnh"); say("Đã lưu ảnh xem trước theo góc này."); } catch (ex) { D8.busy(b, false); D8.toast(ex.message); } };
-    $("snapDef").onclick = async (e) => { const b = e.currentTarget; D8.busy(b, true); try { await put(""); D8.done(b, "Đã dùng"); say("Đang dùng ảnh mặc định của D.EIGHT."); } catch (ex) { D8.busy(b, false); D8.toast(ex.message); } };
-    try {
-      const r = await ctl.ready;
-      if (snapCtl !== ctl) return;
-      if (!r.exocad) { await put(""); say("Không phải bản xem trước exocad: dùng ảnh mặc định."); return; }
-      const s = await D8.snap.take(ctl, 30000);
-      if (snapCtl !== ctl) return;
-      await put(s.url || "");
-      $("snapTake").disabled = false;
-      say(s.url ? "Đã lưu ảnh xem trước. Muốn góc khác: xoay mô hình trong khung rồi bấm Chụp góc này." : "Chưa chụp được 3D (" + D8.snap.why(s) + "), đang dùng ảnh mặc định. Khi mô hình hiện trong khung, bấm Chụp góc này.");
-    } catch (ex) { say(ex.message); }
-  }
+  let linkOrder = null;
   let ogLooked = "";
   if ($("ogOrder")) $("ogOrder").addEventListener("change", async () => {
     // the hint keeps its line while looking up, so nothing below moves (a click on "Tạo link" must not miss)
@@ -1246,46 +1216,54 @@
       $("ogOrderHint").textContent = "Đơn " + o.code + " · " + o.customer_name + (o.patient ? " · " + o.patient : "");
     } catch (err) { $("ogOrderHint").textContent = err.message; }
   });
+  /* ------------------------------------------------------------ the link panel (3D links page and order page)
+     The link, its QR, the message to the doctor (with the case total for money viewers) and the preview picture with its
+     angle. Owner's request 2026-12-17: the order page shows the same panel as the 3D links page. Ids are the page's prefix
+     + name ("" on the 3D links page, so its ids are unchanged). Without the HTML file at hand (a link made before), the
+     angle is chosen again by opening the same exocad file: it is read on this computer only, nothing is uploaded again. */
+  const panelHtml = (P) => `<div class="lp">
+      <div class="result on-navy">
+        <div>
+          <span class="eyebrow"><i></i>Link đã sẵn sàng</span>
+          <a class="url" id="${P}resUrl" target="_blank" rel="noopener"></a>
+          <p class="sub" id="${P}resSub"></p>
+          <div class="btns">
+            <button class="btn btn-secondary" type="button" id="${P}copyLink">Sao chép link</button>
+            <a class="btn btn-light" id="${P}openLink" target="_blank" rel="noopener">Mở thử</a>
+            <button class="btn btn-light" type="button" id="${P}copyMsg">Sao chép tin nhắn gửi bác sĩ</button>
+          </div>
+        </div>
+        <div class="qr" id="${P}qrBox" hidden><div class="code" id="${P}qrCode"></div><a id="${P}qrDownload" download>Tải ảnh QR</a></div>
+      </div>
+      <div class="msg-price" id="${P}msgPriceBox" hidden>
+        <div class="msg-price-row">
+          <div class="msg-price-amt"><label class="field-label" for="${P}msgPrice">Tổng chi phí case <span class="opt">(thêm một dòng vào tin nhắn; để trống thì không có dòng này)</span></label>
+            <div class="msg-price-in"><input class="input" type="text" id="${P}msgPrice" inputmode="decimal" autocomplete="off" maxlength="20" placeholder="Tổng tiền ca này là bao nhiêu?"><select class="input" id="${P}msgCur" aria-label="Tiền tệ"><option value="USD">USD</option><option value="VND">VND</option></select></div></div>
+          <div class="msg-price-ord" id="${P}msgOrdWrap" hidden><label class="field-label" for="${P}msgOrd">Đơn của ca này</label><select class="input" id="${P}msgOrd"></select></div>
+        </div>
+        <p class="hint" id="${P}msgPriceHint"></p>
+      </div>
+      <div class="message">
+        <figure><figcaption><span class="chip">Tiếng Anh · được sao chép</span></figcaption><pre id="${P}msgEn"></pre></figure>
+        <figure class="vi"><figcaption><span class="chip">Tiếng Việt · để bạn đọc lại</span></figcaption><pre id="${P}msgVi"></pre></figure>
+      </div>
+      <div class="snap-box" id="${P}snapBox" hidden>
+        <div><span class="field-label">Ảnh xem trước khi gửi link</span>
+          <div class="lm-card"><div class="lm-card-img"><img id="${P}snapImg" alt="Ảnh xem trước"></div><div class="lm-card-tx"><b id="${P}snapT"></b><span id="${P}snapD"></span><small id="${P}snapHost"></small></div></div>
+          <div class="wf-actions"><button class="btn small" type="button" id="${P}snapTake" disabled>Chụp góc này</button><button class="btn small" type="button" id="${P}snapDef">Dùng ảnh mặc định</button></div>
+          <p class="hint" id="${P}snapSay"></p></div>
+        <div><span class="field-label">Thiết kế (xoay tới góc đẹp rồi bấm Chụp góc này)</span><div class="lm-stage" id="${P}snapStage"></div>
+          <div class="lp-pick" id="${P}snapPick" hidden><p class="hint">Muốn chọn lại góc chụp: mở lại file HTML exocad của link này. File chỉ mở trên máy bạn, không tải lên lại.</p>
+            <label class="btn small lm-file">Chọn file HTML exocad<input type="file" id="${P}snapFile" accept=".html,.htm,text/html" hidden></label></div></div>
+      </div></div>`;
   // The case total in the message (owner's request 2026-11-26): found from the link's order, or from an order whose patient or
   // reference matches the case name, or typed by hand. Only for those who see money: a KTV making a link never gets the line.
   const priceOn = () => can("billing.view");
   const fmtCase$ = (n, c) => c === "VND" ? Math.round(n).toLocaleString("vi-VN") + " ₫"
     : (c === "USD" ? "US$" : "") + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + (c === "USD" ? "" : " " + c);
-  function casePrice() {
-    if (!priceOn() || $("msgPriceBox").hidden) return null;
-    const raw = $("msgPrice").value.trim(), c = $("msgCur").value;
-    if (!raw) return null;
-    // 95.37 · 95,37 · $1,250.50 · 1.250.000 (VND)
-    let s = raw.replace(/[^\d.,]/g, "");
-    if (c === "VND") s = s.replace(/[.,]/g, "");
-    else if (/,\d{1,2}$/.test(s) && !s.includes(".")) s = s.replace(",", ".");
-    else s = s.replace(/,/g, "");
-    const n = Number(s);
-    return s && isFinite(n) && n >= 0 ? { n, c } : null;
-  }
-  const priceEn = () => { const p = casePrice(); return !p ? "" : p.n === 0 ? "There is no charge for this case.\n\n" : "Total for this case: " + fmtCase$(p.n, p.c) + "\n\n"; };
-  const priceVi = () => { const p = casePrice(); return !p ? "" : p.n === 0 ? "Ca này không tính phí.\n\n" : "Tổng chi phí ca này: " + fmtCase$(p.n, p.c) + "\n\n"; };
-  function messageEn(item) {
-    const what = item.title || item.label || "your case";
-    return "Hi Dr. [Name],\n\nThe 3D design for " + what + " is ready for your review. It opens in any browser on your phone or computer, no software needed:\n\n" +
-      item.url + "\n\n" + priceEn() + "The link is available until " + fmtDateEn(item.expires) + ". Let me know if you would like any adjustments.\n\nD.EIGHT DESIGN CENTER";
-  }
-  function messageVi(item) {
-    const what = item.title || item.label || "ca của bác sĩ";
-    return "Chào bác sĩ [Tên],\n\nThiết kế 3D cho " + what + " đã sẵn sàng để bác sĩ xem. Bác sĩ mở được bằng bất kỳ trình duyệt nào trên điện thoại hoặc máy tính, không cần cài phần mềm:\n\n" +
-      item.url + "\n\n" + priceVi() + "Link dùng được đến " + fmtDateVi(item.expires) + ". Nếu cần chỉnh sửa gì, bác sĩ cứ báo cho tôi.\n\nD.EIGHT DESIGN CENTER";
-  }
-  const drawMessages = () => { if (shown) { $("msgEn").textContent = messageEn(shown); $("msgVi").textContent = messageVi(shown); } };
   // an order's money as the box shows it
   const normName = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/[^a-z0-9]/g, "");
   const ordLabel = (o) => o.code + " · " + (o.customer_name || o.customer_code || "") + (o.patient ? " · " + o.patient : o.ref ? " · " + o.ref : "") + " · " + (o.charge !== "charge" ? "miễn phí" : fmtCase$(o.total || 0, o.currency));
-  function useOrder(o, how) {
-    if (!$("msgCur").querySelector(`option[value="${o.currency}"]`)) $("msgCur").insertAdjacentHTML("beforeend", `<option value="${esc(o.currency)}">${esc(o.currency)}</option>`);
-    $("msgCur").value = o.currency || "USD";
-    $("msgPrice").value = o.charge !== "charge" ? "0" : String(o.total || 0);
-    $("msgPriceHint").textContent = how + " đơn " + o.code + (o.patient ? " (" + o.patient + ")" : "") + ": " + (o.charge !== "charge" ? "đơn không tính phí" : fmtCase$(o.total || 0, o.currency) + " theo đơn giá của khách" + (o.adj_pct ? ", đã gồm phụ phí " + o.adj_pct + "%" : "")) + ". Sửa số nếu cần.";
-    drawMessages();
-  }
   // the link's own order, or orders whose patient or reference is the case name (MichaelRomero = Michael Romero)
   async function ordersFor(item) {
     if (item.orderId) { try { const o = (await api("/api/orders/" + item.orderId)).order; if (o && o.status !== "cancelled") return { list: [o], how: "Lấy từ" }; } catch {} }
@@ -1303,56 +1281,146 @@
     const list = [...found.values()].map((o) => [score(o), o]).filter((x) => x[0] > 0).sort((a, b) => b[0] - a[0] || String(b[1].code).localeCompare(String(a[1].code))).map((x) => x[1]);
     return { list, how: "Tự tìm theo tên ca:" };
   }
-  let priceSeq = 0;
-  async function findPrice(item) {
-    const box = $("msgPriceBox");
-    box.hidden = !priceOn();
-    $("msgPrice").value = ""; $("msgOrdWrap").hidden = true; $("msgOrd").innerHTML = "";
-    if (box.hidden) return;
-    const seq = ++priceSeq;
-    $("msgPriceHint").textContent = "Đang tìm đơn của ca này…";
-    let r;
-    try { r = await ordersFor(item); } catch (err) { r = { list: [], err: err.message }; }
-    if (seq !== priceSeq || shown !== item) return;
-    if (!r.list.length) { $("msgPriceHint").textContent = r.err || "Không tìm thấy đơn khớp tên ca. Nhập tổng tiền tay, hoặc nhập mã đơn ở ô \"Mã đơn\" khi tạo link."; drawMessages(); return; }
-    if (r.list.length > 1) {
-      $("msgOrd").innerHTML = r.list.map((o, i) => `<option value="${i}">${esc(ordLabel(o))}</option>`).join("") + '<option value="">Không đơn nào, tôi tự nhập</option>';
-      $("msgOrdWrap").hidden = false;
-      $("msgOrd").onchange = () => { const o = r.list[+$("msgOrd").value]; if ($("msgOrd").value !== "" && o) useOrder(o, "Lấy từ"); else { $("msgPrice").value = ""; $("msgPriceHint").textContent = "Nhập tổng tiền tay."; drawMessages(); } };
+  D8.linkPanel = function (root, P) {
+    root.innerHTML = panelHtml(P);
+    const g = (id) => document.getElementById(P + id);
+    let shown = null, snapCtl = null, priceSeq = 0;
+    function casePrice() {
+      if (!priceOn() || g("msgPriceBox").hidden) return null;
+      const raw = g("msgPrice").value.trim(), c = g("msgCur").value;
+      if (!raw) return null;
+      // 95.37 · 95,37 · $1,250.50 · 1.250.000 (VND)
+      let s = raw.replace(/[^\d.,]/g, "");
+      if (c === "VND") s = s.replace(/[.,]/g, "");
+      else if (/,\d{1,2}$/.test(s) && !s.includes(".")) s = s.replace(",", ".");
+      else s = s.replace(/,/g, "");
+      const n = Number(s);
+      return s && isFinite(n) && n >= 0 ? { n, c } : null;
     }
-    useOrder(r.list[0], r.how);
-    if (r.list.length > 1) $("msgPriceHint").textContent += " Có " + r.list.length + " đơn khớp: chọn đúng đơn ở ô bên cạnh.";
-  }
-  if ($("msgPrice")) {
-    $("msgPrice").addEventListener("input", drawMessages);
-    $("msgCur").addEventListener("change", drawMessages);
-  }
-  let shown = null;
-  function showResult(item) {
-    shown = item;
-    $("result").hidden = false;
-    $("resUrl").textContent = item.url; $("resUrl").href = item.url; $("openLink").href = item.url;
-    $("resSub").textContent = (item.label || "Chưa đặt tên ca") + ", dùng được đến " + fmtDateVi(item.expires);
-    findPrice(item);
-    $("msgEn").textContent = messageEn(item);
-    $("msgVi").textContent = messageVi(item);
-    renderQr(item);
-    resetButton($("copyLink"), "Sao chép link");
-    resetButton($("copyMsg"), "Sao chép tin nhắn gửi bác sĩ");
-    $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }
-  function renderQr(item) {
-    if (typeof window.qrcode !== "function") { $("qrBox").hidden = true; return; }
-    try {
-      const qr = window.qrcode(0, "M"); qr.addData(item.url); qr.make();
-      $("qrCode").innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
-      $("qrDownload").href = qr.createDataURL(8, 4);
-      $("qrDownload").download = "QR-" + (item.label ? item.label.replace(/[^\w-]+/g, "-") : item.id) + ".gif";
-      $("qrBox").hidden = false;
-    } catch { $("qrBox").hidden = true; }
-  }
-  $("copyLink").addEventListener("click", (e) => shown && copy(shown.url, e.currentTarget, "Đã sao chép link"));
-  $("copyMsg").addEventListener("click", (e) => shown && copy(messageEn(shown), e.currentTarget, "Đã sao chép tin nhắn"));
+    const priceEn = () => { const p = casePrice(); return !p ? "" : p.n === 0 ? "There is no charge for this case.\n\n" : "Total for this case: " + fmtCase$(p.n, p.c) + "\n\n"; };
+    const priceVi = () => { const p = casePrice(); return !p ? "" : p.n === 0 ? "Ca này không tính phí.\n\n" : "Tổng chi phí ca này: " + fmtCase$(p.n, p.c) + "\n\n"; };
+    function messageEn(item) {
+      const what = item.title || item.label || "your case";
+      return "Hi Dr. [Name],\n\nThe 3D design for " + what + " is ready for your review. It opens in any browser on your phone or computer, no software needed:\n\n" +
+        item.url + "\n\n" + priceEn() + "The link is available until " + fmtDateEn(item.expires) + ". Let me know if you would like any adjustments.\n\nD.EIGHT DESIGN CENTER";
+    }
+    function messageVi(item) {
+      const what = item.title || item.label || "ca của bác sĩ";
+      return "Chào bác sĩ [Tên],\n\nThiết kế 3D cho " + what + " đã sẵn sàng để bác sĩ xem. Bác sĩ mở được bằng bất kỳ trình duyệt nào trên điện thoại hoặc máy tính, không cần cài phần mềm:\n\n" +
+        item.url + "\n\n" + priceVi() + "Link dùng được đến " + fmtDateVi(item.expires) + ". Nếu cần chỉnh sửa gì, bác sĩ cứ báo cho tôi.\n\nD.EIGHT DESIGN CENTER";
+    }
+    const drawMessages = () => { if (shown) { g("msgEn").textContent = messageEn(shown); g("msgVi").textContent = messageVi(shown); } };
+    function useOrder(o, how) {
+      if (!g("msgCur").querySelector(`option[value="${o.currency}"]`)) g("msgCur").insertAdjacentHTML("beforeend", `<option value="${esc(o.currency)}">${esc(o.currency)}</option>`);
+      g("msgCur").value = o.currency || "USD";
+      g("msgPrice").value = o.charge !== "charge" ? "0" : String(o.total || 0);
+      g("msgPriceHint").textContent = how + " đơn " + o.code + (o.patient ? " (" + o.patient + ")" : "") + ": " + (o.charge !== "charge" ? "đơn không tính phí" : fmtCase$(o.total || 0, o.currency) + " theo đơn giá của khách" + (o.adj_pct ? ", đã gồm phụ phí " + o.adj_pct + "%" : "")) + ". Sửa số nếu cần.";
+      drawMessages();
+    }
+    async function findPrice(item) {
+      const box = g("msgPriceBox");
+      box.hidden = !priceOn();
+      g("msgPrice").value = ""; g("msgOrdWrap").hidden = true; g("msgOrd").innerHTML = "";
+      if (box.hidden) return;
+      const seq = ++priceSeq;
+      g("msgPriceHint").textContent = "Đang tìm đơn của ca này…";
+      let r;
+      try { r = await ordersFor(item); } catch (err) { r = { list: [], err: err.message }; }
+      if (seq !== priceSeq || shown !== item) return;
+      if (!r.list.length) { g("msgPriceHint").textContent = r.err || "Không tìm thấy đơn khớp tên ca. Nhập tổng tiền tay, hoặc nhập mã đơn ở ô \"Mã đơn\" khi tạo link."; drawMessages(); return; }
+      if (r.list.length > 1) {
+        g("msgOrd").innerHTML = r.list.map((o, i) => `<option value="${i}">${esc(ordLabel(o))}</option>`).join("") + '<option value="">Không đơn nào, tôi tự nhập</option>';
+        g("msgOrdWrap").hidden = false;
+        g("msgOrd").onchange = () => { const o = r.list[+g("msgOrd").value]; if (g("msgOrd").value !== "" && o) useOrder(o, "Lấy từ"); else { g("msgPrice").value = ""; g("msgPriceHint").textContent = "Nhập tổng tiền tay."; drawMessages(); } };
+      }
+      useOrder(r.list[0], r.how);
+      if (r.list.length > 1) g("msgPriceHint").textContent += " Có " + r.list.length + " đơn khớp: chọn đúng đơn ở ô bên cạnh.";
+    }
+    g("msgPrice").addEventListener("input", drawMessages);
+    g("msgCur").addEventListener("change", drawMessages);
+    function renderQr(item) {
+      if (typeof window.qrcode !== "function") { g("qrBox").hidden = true; return; }
+      try {
+        const qr = window.qrcode(0, "M"); qr.addData(item.url); qr.make();
+        g("qrCode").innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+        g("qrDownload").href = qr.createDataURL(8, 4);
+        g("qrDownload").download = "QR-" + (item.label ? item.label.replace(/[^\w-]+/g, "-") : item.id) + ".gif";
+        g("qrBox").hidden = false;
+      } catch { g("qrBox").hidden = true; }
+    }
+    g("copyLink").addEventListener("click", (e) => shown && copy(shown.url, e.currentTarget, "Đã sao chép link"));
+    g("copyMsg").addEventListener("click", (e) => shown && copy(messageEn(shown), e.currentTarget, "Đã sao chép tin nhắn"));
+    // the preview picture for chat apps: from the design (rotated to a good angle) or the D.EIGHT default
+    const say = (t) => { g("snapSay").textContent = t; };
+    const put = async (item, url) => {
+      const blob = await D8.snap.compose(url);
+      if (shown !== item) return;
+      g("snapImg").src = URL.createObjectURL(blob);
+      const r = await fetch(`/api/cases/${item.id}/og`, { method: "PUT", headers: { ...D8.authHeaders(), "Content-Type": "image/jpeg" }, body: blob, credentials: "same-origin" });
+      if (!r.ok) { let m = ""; try { m = (await r.json()).error; } catch {} throw new Error(m || "Không lưu được ảnh xem trước."); }
+    };
+    const stopSnap = () => { if (snapCtl) { snapCtl.destroy(); snapCtl = null; } };
+    async function snapFor(f, item, fresh) {
+      stopSnap();
+      g("snapStage").hidden = false; g("snapStage").innerHTML = ""; g("snapPick").hidden = true;
+      say("Đang mở thiết kế để chụp ảnh xem trước…");
+      g("snapTake").disabled = true;
+      const ctl = snapCtl = D8.snap.open(f, g("snapStage"));
+      try {
+        const r = await ctl.ready;
+        if (snapCtl !== ctl) return;
+        if (!r.exocad) { await put(item, ""); say("Không phải bản xem trước exocad: dùng ảnh mặc định."); return; }
+        if (fresh) {
+          const s = await D8.snap.take(ctl, 30000);
+          if (snapCtl !== ctl) return;
+          await put(item, s.url || "");
+          say(s.url ? "Đã lưu ảnh xem trước. Muốn góc khác: xoay mô hình trong khung rồi bấm Chụp góc này." : "Chưa chụp được 3D (" + D8.snap.why(s) + "), đang dùng ảnh mặc định. Khi mô hình hiện trong khung, bấm Chụp góc này.");
+        } else say("Xoay mô hình trong khung tới góc đẹp rồi bấm Chụp góc này.");
+        g("snapTake").disabled = false;
+      } catch (ex) { say(ex.message); }
+    }
+    g("snapTake").addEventListener("click", async (e) => {
+      const b = e.currentTarget, item = shown, ctl = snapCtl;
+      if (!item || !ctl) return;
+      D8.busy(b, true);
+      try { const s = await D8.snap.take(ctl, 4500); if (!s.url) throw new Error("Chưa chụp được: " + D8.snap.why(s) + ". Đợi mô hình hiện trong khung rồi bấm lại."); await put(item, s.url); D8.done(b, "Đã lưu ảnh"); say("Đã lưu ảnh xem trước theo góc này."); }
+      catch (ex) { D8.busy(b, false); D8.toast(ex.message); }
+    });
+    g("snapDef").addEventListener("click", async (e) => {
+      const b = e.currentTarget, item = shown;
+      if (!item) return;
+      D8.busy(b, true);
+      try { await put(item, ""); D8.done(b, "Đã dùng"); say("Đang dùng ảnh mặc định của D.EIGHT."); } catch (ex) { D8.busy(b, false); D8.toast(ex.message); }
+    });
+    g("snapFile").addEventListener("change", async (e) => {
+      const f = e.target.files[0]; e.target.value = "";
+      if (!f || !shown) return;
+      try { await checkHtml(f); } catch (err) { say(err.message); return; }
+      snapFor(f, shown);
+    });
+    // file: the exocad file just uploaded (the picture is taken by itself), or null for a link made before
+    function show(item, file) {
+      shown = item;
+      root.hidden = false;
+      g("resUrl").textContent = item.url; g("resUrl").href = item.url; g("openLink").href = item.url;
+      g("resSub").textContent = (item.label || "Chưa đặt tên ca") + ", dùng được đến " + fmtDateVi(item.expires);
+      findPrice(item);
+      g("msgEn").textContent = messageEn(item);
+      g("msgVi").textContent = messageVi(item);
+      renderQr(item);
+      resetButton(g("copyLink"), "Sao chép link");
+      resetButton(g("copyMsg"), "Sao chép tin nhắn gửi bác sĩ");
+      resetButton(g("snapTake"), "Chụp góc này"); resetButton(g("snapDef"), "Dùng ảnh mặc định");
+      g("snapBox").hidden = !D8.snap;
+      g("snapImg").src = "/og/" + item.id + ".jpg?t=" + Date.now();
+      g("snapT").textContent = item.title || item.label || "3D design preview"; g("snapD").textContent = item.desc || "D.EIGHT DESIGN CENTER"; g("snapHost").textContent = location.host;
+      if (file && D8.snap) snapFor(file, item, true).catch(() => {});
+      else { stopSnap(); g("snapStage").hidden = true; g("snapStage").innerHTML = ""; g("snapPick").hidden = false; g("snapTake").disabled = true; say(""); }
+      root.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    return { show, hide() { stopSnap(); shown = null; root.hidden = true; }, get shown() { return shown; } };
+  };
+  const LP = D8.linkPanel($("result"), "");
   async function copy(text, btn, doneText) {
     let ok = false;
     try { await navigator.clipboard.writeText(text); ok = true; } catch {
@@ -1399,7 +1467,7 @@
         <div class="case-actions"><button class="btn small" data-act="copy">Sao chép link</button><a class="btn small" target="_blank" rel="noopener" href="${esc(url)}">Mở</a>
           <button class="btn small" data-act="qr">QR và tin nhắn</button><button class="btn small btn-danger" data-act="del">Xóa</button></div>`;
       li.querySelector('[data-act="copy"]').addEventListener("click", (e) => copy(url, e.currentTarget, "Đã sao chép"));
-      li.querySelector('[data-act="qr"]').addEventListener("click", () => showResult({ ...item, url }));
+      li.querySelector('[data-act="qr"]').addEventListener("click", () => LP.show({ ...item, url }, null));
       const del = li.querySelector('[data-act="del"]');
       del.addEventListener("click", async () => {
         if (!del.classList.contains("armed")) {
@@ -1411,7 +1479,7 @@
         try {
           await api("/api/cases/" + item.id, { method: "DELETE" });
           removed.add(item.id); pending.delete(item.id);
-          if (shown && shown.id === item.id) $("result").hidden = true;
+          if (LP.shown && LP.shown.id === item.id) LP.hide();
           refreshList();
         } catch (err) {
           del.disabled = false; del.classList.remove("armed"); del.textContent = "Xóa";

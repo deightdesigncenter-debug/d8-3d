@@ -21,7 +21,7 @@ const QUOTA_BYTES = 1024 * 1024 * 1024; // KV free plan storage (1 GB)
 const ALLOWED_DAYS = [7, 14, 30];
 const DEFAULT_DAYS = 30;
 const DAY_MS = 86400000;
-const ASSET_VERSION = "2026-12-05.1"; // bump with brand.css changes
+const ASSET_VERSION = "2026-12-17.1"; // bump with brand.css changes
 const MSG_DAILY_CAP = 30;      // contact messages stored per day (protects the 1,000 KV writes/day free quota)
 const MSG_KEEP_DAYS = 180;     // contact messages are deleted automatically after this
 const MSG_ID_RE = /^[0-9]{13}[A-Za-z0-9]{6}$/;
@@ -3173,6 +3173,17 @@ async function handleBook(request, env, url, who) {
       if (!who.can("orders.edit")) return deny();
       const kind = P.get("kind") === "continue" ? "continue" : "redo";
       return json({ code: await childCode(DB, o, kind), kind, stage: ((parseCode(o.code) || {}).stage || 1) + (kind === "continue" ? 1 : 0) });
+    }
+    // the order's 3D links with what the message to the doctor needs (title, description, until when): read only when asked
+    if (sub === "/previews" && method === "GET") {
+      if (!(who.can("links.manage") || who.can("cases.deliver"))) return deny();
+      let list = []; try { list = JSON.parse(o.previews || "[]"); } catch {}
+      const items = [];
+      for (const pid of list.filter((x) => ID_RE.test(x)).slice(-20)) {
+        let meta = null; try { meta = JSON.parse(await env.CASES.get("meta:" + pid) || "null"); } catch {}
+        if (meta && meta.e > now) items.push({ id: pid, url: `${url.origin}/v/${pid}`, ...publicMeta(meta) });
+      }
+      return json({ items });
     }
     if (sub === "/previews" && method === "POST") {
       if (!(who.can("links.manage") || who.can("cases.deliver"))) return deny();
