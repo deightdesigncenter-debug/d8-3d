@@ -522,7 +522,7 @@
   function renderOrder(d) {
     const W = ws(), o = d.order, m = money_(), me = (D8.user && D8.user.email) || "", any = can("orders.view") || W.mode() === "key";
     const portal = !!o.job_id;
-    W.setBand(o.code, [o.customer_name, o.patient].filter(Boolean).join(" · "), { back: true, backHref: "#orders", backText: "Đơn hàng", right: D8.ostChip(o.status) + kindChip(o) });
+    W.setBand(o.code, [o.customer_name || o.customer_code, o.patient].filter(Boolean).join(" · "), { back: true, backHref: "#orders", backText: "Đơn hàng", right: D8.ostChip(o.status) + kindChip(o) });
     const si = stepOf(o.status);
     const steps = STEPS.map(([k, l], i) => {
       const cls = o.status === "cancelled" || o.status === "hold" ? "" : i < si || (i === si && k === "delivered") ? "done" : i === si ? "cur" : "";
@@ -543,7 +543,7 @@
     }
     const needNote = acts.some((a) => a[0] === "fail" || a[0] === "cancel");
     const fam = (d.related || []).length > 1 ? `<nav class="o-fam" aria-label="Đơn cùng ca">${d.related.map((x) => `<a href="#orders/${x.id}"${x.id === o.id ? ' aria-current="page"' : ""}><b>${esc(x.code)}</b><small>${esc(lastSeg(x.code) ? codeSteps(x.code) : "giai đoạn 1")} · ${esc(OST[x.status] || x.status)}</small></a>`).join("")}</nav>` : "";
-    const det = [["Khách hàng", o.customer_code + " — " + o.customer_name], ["Nha khoa", o.clinic], ["Bác sĩ", o.doctor], ["Bệnh nhân", o.patient], ["Mã của khách", o.ref],
+    const det = [["Khách hàng", [o.customer_code, o.customer_name].filter(Boolean).join(" — ")], ["Nha khoa", o.clinic], ["Bác sĩ", o.doctor], ["Bệnh nhân", o.patient], ["Mã của khách", o.ref],
       ["Ngày nhận", fmtDay(o.day)], ["Hạn giao", o.due_at ? D8.fmtDate(o.due_at, true) : ""], ["Ngày giao", o.dday ? fmtDay(o.dday) : ""],
       ["Dịch vụ", D8.svcLabel(o.service)], ["Vật liệu", o.material], ["Màu", o.shade], ["Loại đơn", kindText(o) + (codeSteps(o.code) ? " (" + codeSteps(o.code) + ")" : "")], ["Nguồn", o.source === "portal" ? "Cổng khách hàng" : o.source === "import" ? "Nhập từ Excel" : "Nhập tay"]]
       .filter((r) => r[1]).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("");
@@ -576,6 +576,10 @@
       <div id="oChat"></div></section>` : "";
     // files the customer downloads from the portal (owner's rule 2026-11-25)
     const sentCard = d.portal && (can("cases.notes") || d.portal.canSend) ? `<section class="card o-sent" id="oSent"></section>` : "";
+    // the KTV's notes for the customer, shown on this case in the portal (owner's request 2026-12-22)
+    const noteCard = can("cases.notes") || can("cases.chat") ? `<section class="card o-notes" id="oNotes"></section>` : "";
+    // the cost the customer sees for this case, typed by the owner (2026-12-22)
+    const feeCard = m && "cust_cost" in o ? `<section class="card o-fee" id="oFee"></section>` : "";
     W.show("p-order");
     $("p-order").innerHTML = `
       ${fam}
@@ -597,9 +601,10 @@
             ${acts.length ? `<div class="o-acts">${needNote ? '<label class="field-label" for="oNote">Ghi chú (bắt buộc khi QC không đạt hoặc hủy)</label><textarea class="input" id="oNote" rows="2" maxlength="2000"></textarea>' : '<label class="field-label" for="oNote">Ghi chú kèm theo (không bắt buộc)</label><textarea class="input" id="oNote" rows="2" maxlength="2000"></textarea>'}
               <div class="wf-actions">${acts.map(([a, l, c]) => `<button class="btn small ${c}" type="button" data-act="${a}">${esc(l)}</button>`).join("")}</div></div>` : ""}
           </section>
-          ${sentCard}
+          ${noteCard}${sentCard}
           <section class="card o3d" id="o3d" hidden></section>
           <section class="card"><div class="card-head-row"><h2 class="h-caps">Hạng mục</h2><span class="chip">${esc(o.units)} đơn vị</span></div>${itemsHtml}${moneyHtml}</section>
+          ${feeCard}
           <section class="card"><h2 class="h-caps" style="margin-bottom:14px">Thông tin</h2><dl class="dl">${det}</dl>
             ${o.notes ? `<p class="grp" style="margin-top:18px">Yêu cầu của bác sĩ</p><p class="notes">${esc(o.notes)}</p>` : ""}</section>
           ${linkCard}${payCard}
@@ -658,6 +663,8 @@
       const row = box.firstElementChild; $("oLinks").appendChild(row); wirePv(row);
       row.querySelector("[data-copy]").addEventListener("click", async (e) => { try { await navigator.clipboard.writeText(link.url); D8.done(e.currentTarget, "Đã chép"); } catch { D8.toast(link.url); } });
     } });
+    if ($("oNotes")) D8.custNotes($("oNotes"), o.id);
+    if ($("oFee")) D8.custCost($("oFee"), o);
     if ($("oSent")) drawSent(o, d);
     if ($("oChat")) {
       $("oChat").addEventListener("d8:models", (e) => { if ($("o3d") && D8.view3d) D8.view3d.gallery($("o3d"), e.detail); });
@@ -685,9 +692,8 @@
     const noAcc = !o.job_id && !p.accounts ? `<div class="pt-alert info o-sent-alert">${ICON.warn}<div>Khách này chưa có tài khoản cổng khách nên chưa tải được file. ${can("customers.view") ? `<a href="#cust/${o.customer_id}">Gắn tài khoản trong hồ sơ khách ›</a>` : "Báo quản lý gắn tài khoản cho khách."}</div></div>` : "";
     const lock = "payFirst" in p && p.payFirst ? (p.locked ? `<div class="pt-alert info o-sent-alert">${ICON.warn}<div>Khách này phải thanh toán trước khi tải. Đơn còn nợ nên khách chỉ thấy tên file, chưa tải được.</div></div>`
       : `<p class="hint o-sent-pay">Khách phải thanh toán trước khi tải: đơn đã trả đủ, khách tải được.</p>`) : "";
-    const prices = p.showPrices ? `<p class="hint o-sent-pay">Khách thấy giá đơn này (đơn giá riêng, tổng, đã trả, còn nợ) trên cổng khách.</p>` : "";
     host.innerHTML = `<div class="card-head-row"><h2 class="h-caps">File gửi khách</h2><span class="chip">${sent.length} file</span></div>
-      ${where ? `<p class="hint o-sent-where">${esc(where)}</p>` : ""}${noAcc}${lock}${prices}
+      ${where ? `<p class="hint o-sent-where">${esc(where)}</p>` : ""}${noAcc}${lock}
       ${sent.length ? `<ul class="o-sent-list">${sent.map((f) => `<li><span class="ic">${ICON.sent}</span><span class="tx"><a class="fn" href="${base}/${esc(f.fid)}" download="${esc(f.name)}" title="Tải ${esc(f.name)}">${esc(f.name)}</a><small>${esc(D8.size(f.size))} · ${esc(D8.fmtDate(f.at, true))}${f.by ? " · " + esc(name(f.by)) : ""}</small></span>${send ? `<button class="btn small" type="button" data-recall="${esc(f.fid)}" data-name="${esc(f.name)}">Thu hồi</button>` : ""}</li>`).join("")}</ul>`
         : `<p class="muted o-sent-none">Chưa gửi file nào cho khách.${send ? " Tải file thiết kế xong lên đây, hoặc bấm nút gửi trên một file trong chat nội bộ." : ""}</p>`}
       ${send ? `<div class="o-sent-up"><label class="btn small btn-primary">${ICON.up}<span>Tải lên và gửi khách</span><input type="file" multiple hidden id="osFile"></label><p class="hint o-sent-prog" hidden></p></div>` : ""}`;
@@ -720,6 +726,108 @@
       } catch (err) { lab.classList.remove("is-busy"); inp.disabled = false; prog.textContent = err.message; }
     });
   }
+
+  /* ------------------------------------------------------------ the cost the customer sees */
+  // Typed by hand for each case; empty = the customer sees nothing for it. The order book's own total is only offered as a
+  // shortcut. Never for a KTV or QC (the server sends cust_cost to billing.view only).
+  D8.custCost = function (host, o) {
+    const c = o.cust_cost, edit = can("billing.edit"), k = o.id, ccy = o.currency || "USD";
+    const book = { fee: o.total || 0, paid: o.paid || 0 };
+    const same = c && Math.abs(c.fee - book.fee) < 0.005 && Math.abs(c.paid - book.paid) < 0.005;
+    host.innerHTML = `<div class="card-head-row"><h2 class="h-caps">Chi phí khách xem</h2><span class="chip${c ? "" : " warn"}">${c ? "Khách đang thấy" : "Chưa điền"}</span></div>
+      <p class="hint">${c ? `Khách thấy: chi phí <b>${esc(money(c.fee, ccy))}</b>, đã trả <b>${esc(money(c.paid, ccy))}</b>, còn lại <b>${esc(money(c.due, ccy))}</b>. Ca này cũng nằm trong bảng tổng hợp của khách.` : "Khách chưa thấy chi phí của ca này. Điền vào đây thì khách thấy trong case và trong bảng tổng hợp."}</p>
+      ${edit ? `<form class="fee-form" novalidate><div class="fee-row">
+          <div><label class="field-label" for="feeAmt-${k}">Chi phí (${esc(ccy)})</label><input class="input" id="feeAmt-${k}" type="number" min="0" step="any" inputmode="decimal" value="${c ? c.fee : ""}" placeholder="Bỏ trống: không hiện"></div>
+          <div><label class="field-label" for="feePaid-${k}">Đã trả (${esc(ccy)})</label><input class="input" id="feePaid-${k}" type="number" min="0" step="any" inputmode="decimal" value="${c && c.paid ? c.paid : ""}" placeholder="0"></div></div>
+        <label class="field-label" for="feeNote-${k}">Ghi chú cho khách, bằng tiếng Anh (không bắt buộc)</label><input class="input" id="feeNote-${k}" maxlength="200" value="${esc(c ? c.note : "")}" placeholder="Ví dụ: 5 units, rush included">
+        <p class="error" role="alert" hidden></p>
+        <div class="wf-actions"><button class="btn btn-primary small" type="submit">Lưu cho khách xem</button>${book.fee && !same ? `<button class="btn small" type="button" data-fee="book" title="Điền tổng và số đã thu của đơn này">Lấy theo sổ đơn (${esc(money(book.fee, ccy))}, đã thu ${esc(money(book.paid, ccy))})</button>` : ""}</div></form>` : ""}`;
+    const f = host.querySelector("form"); if (!f) return;
+    const amt = $("feeAmt-" + k), paid = $("feePaid-" + k), note = $("feeNote-" + k), err = f.querySelector(".error"), b = f.querySelector('[data-fee="book"]');
+    if (b) b.addEventListener("click", () => { amt.value = book.fee; paid.value = book.paid || ""; amt.focus(); });
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault(); const go = f.querySelector("[type=submit]"); err.hidden = true; D8.busy(go, true);
+      try {
+        const r = await api(`/api/orders/${k}/cost`, { method: "POST", body: { fee: amt.value, paid: paid.value, note: note.value } });
+        D8.toast(r.order.cust_cost ? "Khách đã thấy chi phí của ca này." : "Đã ẩn chi phí của ca này với khách.");
+        if (cur && cur.order && cur.order.id === k) cur = { ...cur, order: r.order };
+        D8.custCost(host, r.order);
+      } catch (ex) { D8.busy(go, false); err.textContent = ex.message; err.hidden = false; }
+    });
+  };
+
+  /* ------------------------------------------------------------ notes for the customer */
+  // A box of its own for what the customer should know about this case. The KTV writes in Vietnamese, checks the English copy,
+  // and it shows on that case in the portal, signed D.EIGHT (never the KTV's name). Used on the order page and the case page.
+  D8.custNotes = function (host, orderId) {
+    const base = `/api/orders/${orderId}/notes`;
+    let d = null, edit = null, trFor = ""; // edit = the note being changed; trFor = the Vietnamese text the English copy was made from
+    const draw = () => {
+      const open = d.notes.filter((n) => n.kind === "ask" && !n.done).length;
+      host.innerHTML = `<div class="card-head-row"><h2 class="h-caps">Note cho khách</h2>${open ? `<span class="chip warn">${open} chờ khách trả lời</span>` : `<span class="chip">${d.notes.length} note</span>`}</div>
+        <p class="hint cn-where">${d.accounts ? "Khách thấy note này ngay trong case trên cổng khách, đứng tên D.EIGHT, không hiện tên KTV." : "Khách này chưa có tài khoản cổng khách nên chưa xem được note. " + (can("customers.view") ? "Gắn tài khoản trong hồ sơ khách." : "Báo quản lý gắn tài khoản cho khách.")}</p>
+        ${d.canWrite ? `<form class="cn-form" novalidate>
+          <div class="seg seg-sm" role="radiogroup" aria-label="Loại note"><label><input type="radio" name="cnKind-${orderId}" value="ask"><span>Cần trao đổi</span></label><label><input type="radio" name="cnKind-${orderId}" value="info" checked><span>Thông tin</span></label></div>
+          <label class="field-label" for="cnVi-${orderId}">Nội dung (tiếng Việt)</label>
+          <textarea class="input" id="cnVi-${orderId}" rows="3" maxlength="1200" placeholder="Ví dụ: răng 36 thiếu scan khớp cắn, cần khách gửi lại"></textarea>
+          <div class="cn-en" hidden><label class="field-label" for="cnEn-${orderId}">Bản tiếng Anh khách đọc (sửa được)</label>
+            <textarea class="input" id="cnEn-${orderId}" rows="3" maxlength="2400"></textarea></div>
+          <p class="error" role="alert" hidden></p>
+          <div class="wf-actions"><button class="btn btn-primary small" type="submit"></button><button class="btn small" type="button" data-cn="redo" hidden>Dịch lại</button><button class="btn small" type="button" data-cn="cancel" hidden>Hủy sửa</button></div></form>` : ""}
+        ${d.notes.length ? `<ul class="cn-list">${d.notes.map((n) => `<li class="${n.kind === "ask" ? (n.done ? "done" : "ask") : ""}" data-n="${n.id}">
+          <p class="cn-top"><span class="chip${n.kind === "ask" && !n.done ? " warn" : ""}">${n.kind === "ask" ? (n.done ? "Đã xử lý" : "Cần trao đổi") : "Thông tin"}</span><small>${esc(n.name || name(n.by))} · ${esc(D8.fmtDate(n.at, true))}${n.updated > n.at && !n.done ? " · đã sửa" : ""}</small></p>
+          <p class="cn-vi">${esc(n.vi)}</p><p class="cn-tr" lang="en">${esc(n.en)}</p>
+          ${n.edit ? `<p class="cn-acts">${n.kind === "ask" ? `<button class="btn small" type="button" data-done="${n.id}">${n.done ? "Mở lại" : "Đã xử lý xong"}</button>` : ""}<button class="btn small" type="button" data-edit="${n.id}">Sửa</button><button class="btn small" type="button" data-del="${n.id}">Xóa</button></p>` : ""}</li>`).join("")}</ul>` : '<p class="muted cn-none">Chưa có note nào cho khách.</p>'}`;
+      wire();
+    };
+    const put = (r) => { d = r; edit = null; trFor = ""; draw(); const ch = $("oChat") || $("jobChat"); if (ch) ch.dispatchEvent(new CustomEvent("d8:reload")); };
+    const wire = () => {
+      host.querySelectorAll("[data-done]").forEach((b) => b.addEventListener("click", async () => {
+        const n = d.notes.find((x) => x.id === +b.dataset.done); D8.busy(b, true);
+        try { put(await api(base + "/" + n.id, { method: "POST", body: { done: !n.done } })); } catch (err) { D8.busy(b, false); D8.toast(err.message); }
+      }));
+      host.querySelectorAll("[data-del]").forEach((b) => ws().armed(b, async () => { put(await api(base + "/" + b.dataset.del, { method: "DELETE" })); D8.toast("Đã xóa note, khách không còn thấy."); }));
+      const f = host.querySelector(".cn-form"); if (!f) return;
+      const vi = f.querySelector("textarea"), enBox = f.querySelector(".cn-en"), en = enBox.querySelector("textarea"), err = f.querySelector(".error"),
+        go = f.querySelector("[type=submit]"), redo = f.querySelector('[data-cn="redo"]'), cancel = f.querySelector('[data-cn="cancel"]');
+      const kind = () => (f.querySelector('input[type="radio"]:checked') || {}).value || "info";
+      const fail = (m, el) => { err.textContent = m; err.hidden = !m; if (el) el.focus(); };
+      const ready = () => !enBox.hidden && !!en.value.trim() && trFor === vi.value.trim();
+      const label = () => { go.textContent = ready() || (!enBox.hidden && !vi.value.trim()) ? (edit ? "Lưu note" : "Gửi cho khách") : enBox.hidden ? "Dịch và xem trước" : "Dịch lại bản tiếng Anh"; redo.hidden = !ready(); cancel.hidden = !edit; };
+      const translate = async (b) => {
+        const text = vi.value.trim();
+        fail(""); D8.busy(b, true);
+        try { en.value = (await api(base + "/translate", { method: "POST", body: { text } })).en; fail(""); }
+        catch (ex) { fail(ex.message + " Bạn có thể tự viết bản tiếng Anh ở ô dưới."); }
+        D8.busy(b, false); enBox.hidden = false; trFor = text; label(); en.focus();
+      };
+      vi.addEventListener("input", label);
+      // whoever writes the English copy by hand has checked it against the text above
+      en.addEventListener("input", () => { trFor = vi.value.trim(); label(); });
+      redo.addEventListener("click", () => translate(redo));
+      cancel.addEventListener("click", () => { edit = null; trFor = ""; draw(); });
+      host.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => {
+        edit = d.notes.find((x) => x.id === +b.dataset.edit);
+        vi.value = edit.vi; en.value = edit.en; enBox.hidden = false; trFor = edit.vi.trim(); fail("");
+        f.querySelector(`input[value="${edit.kind}"]`).checked = true;
+        label(); f.scrollIntoView({ block: "center", behavior: "smooth" }); vi.focus({ preventScroll: true });
+      }));
+      f.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (vi.value.trim().length < 3) return fail("Viết nội dung note trước.", vi);
+        if (!ready()) return translate(go);
+        fail(""); D8.busy(go, true);
+        try {
+          const was = edit;
+          put(await api(base + (edit ? "/" + edit.id : ""), { method: "POST", body: { vi: vi.value.trim(), en: en.value.trim(), kind: kind() } }));
+          D8.toast(was ? "Đã lưu note." : "Đã gửi note cho khách.");
+        } catch (ex) { D8.busy(go, false); fail(ex.message); }
+      });
+      label();
+    };
+    host.innerHTML = '<h2 class="h-caps">Note cho khách</h2><p class="muted">Đang tải…</p>';
+    return api(base).then((r) => { d = r; draw(); }).catch((err) => { host.innerHTML = `<h2 class="h-caps">Note cho khách</h2><p class="hint">${esc(err.message)}</p>`; });
+  };
 
   /* ------------------------------------------------------------ team chat by order code */
   const imgCache = new Map();

@@ -178,13 +178,11 @@
           ${traits.traits.length ? `<ul class="trait-list">${traits.traits.map((t) => `<li data-t="${t.id}"><span class="trait-text">${esc(t.text)}</span><small>${esc(t.by === "password" ? "" : t.by)}${t.by === "password" ? "" : " · "}${esc(D8.fmtDate(t.updated || t.at, true))}</small>${can("customers.edit") ? `<span class="trait-acts"><button class="btn small" type="button" data-tedit="${t.id}">Sửa</button><button class="btn small" type="button" data-tdel="${t.id}">Xóa</button></span>` : ""}</li>`).join("")}</ul>` : '<p class="muted" style="margin:0 0 10px">Chưa có đặc tính nào.</p>'}
           ${can("customers.edit") ? `<form class="add-row" id="ctAdd"><input class="input" id="ctText" maxlength="300" placeholder="Ví dụ: thích răng sứ màu A2, hay gửi gấp" aria-label="Đặc tính mới" required><button class="btn small" type="submit">Thêm</button></form>` : ""}</section>
         <section class="card" id="cuPortal"><div class="card-head-row"><h2 class="h-caps">Tài khoản cổng khách</h2></div>
-          <p class="hint" style="margin:6px 0 12px">Mỗi tài khoản gắn ở đây thấy mọi đơn của khách và tải các file KTV đã gửi khách. Chat nội bộ và tên KTV không hiện cho khách.</p>
+          <p class="hint" style="margin:6px 0 12px">Mỗi tài khoản gắn ở đây thấy mọi đơn của khách và tải các file KTV đã gửi khách. Khách chỉ thấy chi phí bạn tự điền cho từng ca, không thấy chat nội bộ hay tên KTV.</p>
           ${d.logins.length ? `<ul class="logins">${d.logins.map((l) => `<li><span>${esc(l.email)}</span>${can("customers.edit") ? `<button class="iconbtn del" type="button" data-unlink="${esc(l.email)}" aria-label="Bỏ gắn">${D8.ORDER_ICON.x}</button>` : ""}</li>`).join("")}</ul>` : '<p class="muted" style="margin:0 0 10px">Chưa gắn tài khoản nào.</p>'}
           ${can("customers.edit") ? `<form class="add-row" id="clAdd" style="margin-top:10px"><input class="input" type="email" id="clEmail" placeholder="Email Google của khách là gì?" required><button class="btn small" type="submit">Gắn</button></form>` : ""}
           ${"pay_first" in c && (can("billing.view") || can("customers.edit")) ? `<label class="switch cu-payfirst"><input type="checkbox" id="cuPayFirst"${c.pay_first ? " checked" : ""}${can("customers.edit") || can("billing.edit") ? "" : " disabled"}><span></span><b>Phải thanh toán trước khi tải file</b></label>
           <p class="hint cu-payfirst-hint">${c.pay_first ? "Khách thấy tên file ngay, nhưng chỉ tải được khi đơn đã trả đủ." : "Đang tắt: khách tải file ngay khi KTV gửi, kể cả đơn chưa thanh toán."}</p>` : ""}
-          ${"show_prices" in c ? `<label class="switch cu-payfirst"><input type="checkbox" id="cuShowPrices"${c.show_prices ? " checked" : ""}${can("billing.edit") ? "" : " disabled"}><span></span><b>Khách xem được giá trên cổng khách</b></label>
-          <p class="hint cu-payfirst-hint">${c.show_prices ? "Khách thấy từng dịch vụ theo đơn giá riêng của họ, phụ phí, tổng đơn, đã trả, còn nợ và số dư tài khoản. Không bao giờ thấy công KTV, giá niêm yết hay giá mức khác." : "Đang tắt: cổng khách không hiện giá đơn (chỉ hiện số tiền khi yêu cầu thanh toán)."}</p>` : ""}
           ${can("customers.edit") && !d.stats.some((s) => s.orders || s.paid || s.credit) ? `<button class="btn small btn-danger" type="button" id="cuDel" style="margin-top:16px">Xóa khách này</button>` : ""}</section>
       </aside></div>`;
     host.querySelectorAll("tr[data-href]").forEach((tr) => tr.addEventListener("click", (e) => { if (!e.target.closest("a")) location.hash = tr.dataset.href; }));
@@ -235,15 +233,6 @@
         D8.toast(pfs.checked ? "Khách " + c.code + " phải thanh toán trước khi tải file." : "Khách " + c.code + " tải file ngay khi KTV gửi.");
         drawCustomer(id);
       } catch (err) { pfs.checked = !pfs.checked; pfs.disabled = false; D8.toast(err.message); }
-    });
-    const sps = $("cuShowPrices");
-    if (sps) sps.addEventListener("change", async () => {
-      sps.disabled = true;
-      try {
-        await api(`/api/customers/${c.id}/showprices`, { method: "POST", body: { on: sps.checked } });
-        D8.toast(sps.checked ? "Khách " + c.code + " xem được giá đơn trên cổng khách." : "Đã ẩn giá đơn với khách " + c.code + ".");
-        drawCustomer(id);
-      } catch (err) { sps.checked = !sps.checked; sps.disabled = false; D8.toast(err.message); }
     });
     const la = $("clAdd");
     if (la) la.addEventListener("submit", async (e) => { e.preventDefault(); try { await api(`/api/customers/${c.id}/logins`, { method: "POST", body: { email: $("clEmail").value.trim() } }); D8.toast("Đã gắn tài khoản."); drawCustomer(id); } catch (err) { D8.toast(err.message); } });
@@ -992,9 +981,8 @@
       ${revCard(s)}
       ${proofCard(s)}
       ${storeCard(s)}
-      <section class="card"><h2 class="h-caps">Thanh toán của khách</h2>
-        <label class="switch"><input type="checkbox" id="setPay"${s.settings.onlinePay ? " checked" : ""}${can("staff.manage") ? "" : " disabled"}><span></span><b>Thanh toán online trên cổng khách hàng (PayPal / Stripe)</b></label>
-        <label class="switch" style="margin-top:18px"><input type="checkbox" id="setTrial"${s.settings.autoTrial ? " checked" : ""}${can("staff.manage") ? "" : " disabled"}><span></span><b>Tự đánh dấu 2 ca đầu của khách mới là dùng thử</b></label></section>
+      <section class="card"><h2 class="h-caps">Ca dùng thử</h2>
+        <label class="switch"><input type="checkbox" id="setTrial"${s.settings.autoTrial ? " checked" : ""}${can("staff.manage") ? "" : " disabled"}><span></span><b>Tự đánh dấu 2 ca đầu của khách mới là dùng thử</b></label></section>
       ${spamCard(s)}`;
     for (const [id, host] of [["domSet", location.hostname], ["domOff", ""]]) {
       const btn = $(id);
@@ -1048,7 +1036,7 @@
       } catch (err) { D8.toast(err.message); }
       finally { D8.busy(cf, false); drawSettings(); }
     });
-    for (const [id, k] of [["setPay", "onlinePay"], ["setTrial", "autoTrial"]]) {
+    for (const [id, k] of [["setTrial", "autoTrial"]]) {
       const el = $(id);
       el.addEventListener("change", async () => {
         try { await api("/api/settings", { method: "POST", body: { [k]: el.checked } }); D8.toast("Đã lưu."); } catch (err) { el.checked = !el.checked; D8.toast(err.message); }

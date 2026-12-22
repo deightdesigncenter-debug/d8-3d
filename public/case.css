@@ -77,6 +77,7 @@
 .pt-steps li.cur .dot::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
 .pt-steps .lbl { font-family: var(--f-display); font-weight: 600; font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); line-height: 1.4; }
 .pt-steps li.done .lbl, .pt-steps li.cur .lbl { color: var(--navy); }
+.pt-steps .lbl small { display: block; margin-top: 4px; font-family: var(--f-body, inherit); font-weight: 400; font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .pt-alert { display: flex; gap: 14px; align-items: flex-start; padding: 16px 20px; border-radius: 14px; margin: 0 0 22px; line-height: 1.6; }
 .pt-alert svg { flex: 0 0 auto; margin-top: 2px; }
 .pt-alert.warn { background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-bd); }

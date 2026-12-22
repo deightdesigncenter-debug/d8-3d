@@ -16,7 +16,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700&family=Noto+Serif+Display:wdth,wght@75..85,300..400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/brand.css?v=2026-12-05.1">
-<link rel="stylesheet" href="/case.css?v=2026-12-17.1">
+<link rel="stylesheet" href="/case.css?v=2026-12-22.1">
 <style>
   body { background: var(--paper); }
   /* orders the team entered: final files sent by the designer (owner's rule 2026-11-25) */
@@ -39,26 +39,53 @@
   [data-theme="dark"] .pv-bar { background: #3a3013; color: #f3dfa3; border-color: #5c4b1c; }
   .is-preview .tr-wrap { display: none; }
   .is-preview a[href="#/new"], .is-preview a[href="#/profile"] { display: none; }
-  /* charges and balance, only for customers whose record shows prices */
-  .pt-chtbl { overflow-x: auto; margin-top: 14px; }
-  .pt-chtbl table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-  .pt-chtbl th, .pt-chtbl td { padding: 9px 0 9px 12px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
-  .pt-chtbl th:first-child, .pt-chtbl td:first-child { padding-left: 0; }
-  .pt-chtbl thead th { border-top: 0; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-  .pt-chtbl .num { text-align: right; white-space: nowrap; }
-  .pt-chtbl td small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
-  .pt-chtbl tfoot th { font-weight: 500; color: var(--muted); text-align: right; }
-  .pt-chtbl tfoot tr.tot th, .pt-chtbl tfoot tr.tot td { color: var(--ink); font-weight: 700; border-top: 2px solid var(--line); }
-  .pt-chtbl tfoot tr.due th, .pt-chtbl tfoot tr.due td { color: var(--err-fg); font-weight: 700; }
-  .pt-charges .card-head-row .pay { margin-left: auto; }
-  .pt-paylink { margin: 12px 0 0; }
-  .pt-balance { margin-bottom: 18px; }
-  .pt-balrow { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 14px 0 0; }
-  .pt-balrow > div { padding: 12px 14px; border-radius: 12px; background: var(--paper); }
-  .pt-balrow dt { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-  .pt-balrow dd { margin: 4px 0 0; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .pt-balrow .due dd { color: var(--err-fg); }
-  .pt-balance .hint { margin: 10px 0 0; }
+  /* what the cases cost, as typed by the owner */
+  .pt-costs { margin-bottom: 18px; }
+  .pt-fig { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0 0; }
+  .pt-fig dt { color: var(--muted); font-size: 12px; }
+  .pt-fig dd { margin: 3px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .pt-costs .pt-fig dd { font-size: 20px; }
+  .pt-fig .due dd, .pt-costtbl .due { color: var(--err-fg); }
+  .pt-cost .hint { margin: 12px 0 0; }
+  @media (max-width: 480px) { /* one line per amount: a long one never breaks */
+    .pt-fig { grid-template-columns: 1fr; gap: 6px; }
+    .pt-fig > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .pt-fig dt { font-size: 14px; } .pt-fig dd { margin: 0; } .pt-costs .pt-fig dd { font-size: 17px; }
+  }
+  .pt-costtbl table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .pt-costtbl th, .pt-costtbl td { padding: 12px 10px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .pt-costtbl th:first-child, .pt-costtbl td:first-child { padding-left: 0; }
+  .pt-costtbl th:last-child, .pt-costtbl td:last-child { padding-right: 0; }
+  .pt-costtbl thead th { border-top: 0; padding-top: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+  .pt-costtbl .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .pt-costtbl td a { font-weight: 600; }
+  .pt-costtbl td small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+  .pt-costtbl tfoot th, .pt-costtbl tfoot td { border-top: 2px solid var(--line); font-weight: 700; }
+  @media (max-width: 760px) {
+    .pt-costtbl thead { display: none; }
+    .pt-costtbl table, .pt-costtbl tbody, .pt-costtbl tfoot, .pt-costtbl tr { display: block; }
+    .pt-costtbl tr { padding: 14px 0; border-top: 1px solid var(--line); }
+    .pt-costtbl tbody tr:first-child { padding-top: 0; border-top: 0; }
+    .pt-costtbl td, .pt-costtbl tfoot th { display: flex; justify-content: space-between; gap: 14px; padding: 4px 0; border: 0; text-align: right; }
+    .pt-costtbl tfoot tr { border-top-width: 2px; } .pt-costtbl tfoot td { border: 0; }
+    .pt-costtbl td::before { content: attr(data-l); color: var(--muted); font-weight: 400; text-align: left; }
+  }
+  /* D.EIGHT's notes on a case */
+  .pt-notes.has-ask { border-color: var(--warn-bd); box-shadow: 0 0 0 1px var(--warn-bd); }
+  .pt-notes ul { list-style: none; margin: 6px 0 0; padding: 0; }
+  .pt-notes li { padding: 14px 0; border-top: 1px solid var(--line); }
+  .pt-notes li:first-child { border-top: 0; }
+  .pt-notes li.ask { margin: 0 0 4px; padding: 14px 16px; border: 0; border-radius: 12px; background: var(--warn-bg); color: var(--warn-fg2); }
+  .pt-notes li.ask + li:not(.ask) { border-top: 0; }
+  .pt-notes li.ask + li.ask { margin-top: 8px; }
+  .pt-notes .top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 6px; font-size: 13px; }
+  .pt-notes .top span { color: var(--muted); }
+  .pt-notes li.ask .top span { color: inherit; }
+  .pt-notes .top .tag { padding: 2px 9px; border-radius: 999px; background: var(--warn-bd); color: inherit; font-size: 12px; font-weight: 600; }
+  .pt-notes .top .tag.ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .pt-notes .tx { margin: 0; line-height: 1.65; white-space: pre-line; overflow-wrap: anywhere; }
+  .pt-notes .reply { margin-top: 14px; }
+  .pt-ask { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: var(--warn-bg); color: var(--warn-fg2); border: 1px solid var(--warn-bd); font-size: 12px; font-weight: 600; white-space: nowrap; }
 </style>
 <script>
 window.D8_DICT = {
@@ -70,7 +97,7 @@ window.D8_DICT = {
   "p.si.l1": ["Send scans, Rx and notes in one form", "Gửi file scan, phiếu chỉ định và ghi chú trong một biểu mẫu"],
   "p.si.l2": ["Follow each case from received to delivered", "Theo dõi từng ca từ lúc nhận đến khi giao"],
   "p.si.l3": ["Open 3D previews and approve in one click", "Mở bản xem 3D và duyệt chỉ với một cú nhấp"],
-  "p.si.l4": ["Message our designers and download final STL", "Nhắn tin với kỹ thuật viên thiết kế và tải file STL hoàn chỉnh"],
+  "p.si.l4": ["Message our team and download final STL", "Nhắn tin với D.EIGHT và tải file STL hoàn chỉnh"],
   "p.si.title": ["Sign in", "Đăng nhập"],
   "p.si.p": ["Use the Google account you want your cases linked to. No password to remember.", "Dùng tài khoản Google bạn muốn gắn với các ca của mình. Không cần nhớ mật khẩu."],
   "p.si.new": ["New to D.EIGHT? Your portal is created the first time you sign in.", "Lần đầu dùng D.EIGHT? Cổng của bạn được tạo ngay khi đăng nhập lần đầu."],
@@ -84,7 +111,7 @@ window.D8_DICT = {
   "p.f.active": ["In progress", "Đang làm"],
   "p.f.review": ["To review", "Chờ duyệt"],
   "nt.review": ["designs waiting for your review", "thiết kế chờ bạn duyệt"],
-  "nt.due": ["cases waiting for payment", "ca chờ thanh toán"],
+  "nt.ask": ["cases with a note that needs your reply", "ca có ghi chú cần bạn phản hồi"],
   "nt.info": ["cases needing more information from you", "ca cần bạn bổ sung thông tin"],
   "nt.reply": ["cases with a new update from D.EIGHT", "ca có cập nhật mới từ D.EIGHT"],
   "p.f.done": ["Completed", "Đã hoàn thành"],
@@ -98,12 +125,9 @@ window.D8_DICT = {
   "p.o.nf": ["We couldn't find this order. It may belong to another account.", "Không tìm thấy đơn này. Có thể đơn thuộc tài khoản khác."],
   "p.o.ready.p": ["Your final files are ready to download.", "File hoàn chỉnh đã sẵn sàng để tải về."],
   "p.o.nofiles.p": ["We'll post the final files here as soon as the design is done.", "File hoàn chỉnh sẽ hiện ở đây ngay khi thiết kế xong."],
-  "p.o.locked": ["Your files are ready. You can download them once this order is paid.", "File đã sẵn sàng. Bạn tải được ngay khi đơn này được thanh toán."],
-  "p.o.due": ["Amount due: {amt}", "Cần thanh toán: {amt}"],
-  "p.o.payask": ["Ask Danny Do how to pay", "Hỏi Danny Do cách thanh toán"],
-  "p.o.paywa": ["Hi Danny, I'd like to pay for order {c}.", "Chào Danny, mình muốn thanh toán đơn {c}."],
-  "p.o.lockshort": ["Available after payment", "Tải được sau khi thanh toán"],
-  "p.o.lockcase": ["These files can be downloaded once this case is paid.", "Các file này tải được khi ca đã thanh toán."],
+  "p.o.locked": ["Your files are ready. Message us and we'll release them for download.", "File đã sẵn sàng. Nhắn cho chúng tôi để mở tải về."],
+  "p.o.lockshort": ["Not released yet", "Chưa mở tải về"],
+  "p.o.lockcase": ["These files aren't released for download yet. Message us if you need them.", "Các file này chưa mở tải về. Nhắn cho chúng tôi nếu bạn cần."],
   "p.o.hold": ["This order is on hold while we wait for more information. Message us if you have questions.", "Đơn đang tạm dừng để chờ thêm thông tin. Nhắn cho chúng tôi nếu bạn cần hỏi."],
   "p.o.v3d": ["View in 3D", "Xem 3D"],
   "p.o.v3dn": ["View {n} files in 3D", "Xem {n} file 3D cùng lúc"],
@@ -118,30 +142,33 @@ window.D8_DICT = {
   "p.o.ask.h": ["Questions?", "Cần hỏi?"],
   "p.o.ask.p": ["Message us on WhatsApp about this order. Quote the order number so we find it fast.", "Nhắn cho D.EIGHT qua WhatsApp về đơn này. Ghi mã đơn để chúng tôi tìm nhanh."],
   "p.o.wamsg": ["Hi D.EIGHT, about order {c}: ", "Chào D.EIGHT, về đơn {c}: "],
-  "p.m.h": ["Charges", "Chi phí"],
-  "p.m.service": ["Service", "Dịch vụ"],
-  "p.m.qty": ["Qty", "SL"],
-  "p.m.unit": ["Unit price", "Đơn giá"],
-  "p.m.amount": ["Amount", "Thành tiền"],
-  "p.m.subtotal": ["Subtotal", "Tạm tính"],
-  "p.m.surcharge": ["Surcharge ({p}%)", "Phụ phí ({p}%)"],
-  "p.m.adjust": ["Adjustment", "Điều chỉnh"],
-  "p.m.total": ["Total", "Tổng cộng"],
-  "p.m.paid": ["Paid", "Đã thanh toán"],
-  "p.m.due": ["Balance due", "Còn phải trả"],
-  "p.m.free": ["No charge for this order.", "Đơn này không tính phí."],
-  "p.m.warranty": ["Covered by warranty, no charge.", "Bảo hành, không tính phí."],
-  "p.m.nocharge": ["No charge", "Miễn phí"],
-  "p.m.settled": ["Paid in full", "Đã thanh toán đủ"],
-  "p.m.duechip": ["Due {amt}", "Còn {amt}"],
-  "p.b.h": ["Your account", "Tài khoản của bạn"],
-  "p.b.billed": ["All orders", "Tổng các đơn"],
-  "p.b.paid": ["Paid", "Đã thanh toán"],
-  "p.b.due": ["Balance due", "Còn phải trả"],
-  "p.b.credit": ["Credit", "Tiền trả trước"],
-  "p.b.note": ["All your orders except cancelled ones.", "Tất cả các đơn của bạn, trừ đơn đã huỷ."],
-  "bill.unpaid": ["Unpaid", "Chưa thanh toán"],
-  "p.c.assigned": ["A designer has taken this case. You can review the files and message us right here.", "Ca đã có KTV nhận. Bạn có thể xem file và trao đổi ngay tại đây."],
+  "p.c.assigned": ["We're working on this case. You can review the files and message us right here.", "Ca đang được thực hiện. Bạn có thể xem file và trao đổi với D.EIGHT ngay tại đây."],
+  "p.o.lockask": ["Message D.EIGHT on WhatsApp", "Nhắn D.EIGHT qua WhatsApp"],
+  "p.k.h": ["Cost of this case", "Chi phí của ca"],
+  "p.k.cost": ["Cost", "Chi phí"],
+  "p.k.total": ["Total cost", "Tổng chi phí"],
+  "p.k.paid": ["Paid", "Đã trả"],
+  "p.k.due": ["Balance", "Còn lại"],
+  "p.k.all": ["See all cases", "Xem tất cả các ca"],
+  "p.k.sum": ["Cost summary", "Tổng hợp chi phí"],
+  "p.k.open": ["View by case", "Xem từng ca"],
+  "p.k.sub": ["What each case costs, what is paid and what is left", "Chi phí từng ca, số đã trả và số còn lại"],
+  "p.k.none": ["No costs yet", "Chưa có chi phí"],
+  "p.k.nonep": ["We add the cost of each case here once it is confirmed.", "Chi phí của từng ca sẽ hiện ở đây sau khi được xác nhận."],
+  "p.k.order": ["Order no.", "Mã đơn"],
+  "p.k.case": ["Case", "Ca"],
+  "p.k.status": ["Status", "Trạng thái"],
+  "p.k.tot": ["Total, {n} case(s)", "Tổng cộng, {n} ca"],
+  "p.k.how": ["Payment is arranged with us directly, not on this website. Questions about a cost?", "Việc thanh toán được trao đổi trực tiếp với chúng tôi, không thực hiện trên trang web. Cần hỏi về chi phí?"],
+  "p.k.wamsg": ["Hi Danny, a question about my costs: ", "Chào Danny, mình muốn hỏi về chi phí: "],
+  "p.nt.h": ["Case notes", "Ghi chú về ca"],
+  "p.nt.none": ["No notes yet. If something about this case needs your attention, we'll post it here.", "Chưa có ghi chú. Khi có điều cần bạn lưu ý về ca này, chúng tôi sẽ ghi ở đây."],
+  "p.nt.ask": ["Your input needed", "Cần bạn phản hồi"],
+  "p.nt.done": ["Resolved", "Đã xử lý"],
+  "p.nt.reply": ["Reply", "Trả lời"],
+  "p.nt.replyph": ["Write your answer to our note…", "Viết câu trả lời cho ghi chú…"],
+  "p.nt.replywa": ["Reply on WhatsApp", "Trả lời qua WhatsApp"],
+  "p.nt.wamsg": ["Hi D.EIGHT, about your note on order {c}: ", "Chào D.EIGHT, về ghi chú của đơn {c}: "],
   "p.search": ["Search cases", "Tìm ca"],
   "p.updated": ["Updated {t}", "Cập nhật {t}"],
   "p.sent": ["Sent {d}", "Gửi {d}"],
@@ -152,7 +179,7 @@ window.D8_DICT = {
   "p.lag": ["A case you just sent can take up to a minute to appear here.", "Ca vừa gửi có thể mất khoảng một phút mới hiện ở đây."],
   "p.back": ["My cases", "Ca của tôi"],
   "p.c.sent": ["Sent {d}", "Gửi lúc {d}"],
-  "p.c.needs": ["We need a little more information before we can continue. Please see the messages below.", "Chúng tôi cần thêm thông tin để tiếp tục. Vui lòng xem tin nhắn bên dưới."],
+  "p.c.needs": ["We need a little more information before we can continue. Please see our notes and messages on this page.", "Chúng tôi cần thêm thông tin để tiếp tục. Vui lòng xem ghi chú và tin nhắn trên trang này."],
   "p.c.cancelled": ["This case was cancelled. Message us if you'd like to reopen it.", "Ca này đã bị hủy. Nhắn cho chúng tôi nếu bạn muốn mở lại."],
   "p.c.delivered": ["Your final files are ready to download.", "File hoàn chỉnh đã sẵn sàng để tải về."],
   "p.c.approvedOn": ["You approved this design on {d}. We're exporting the final files.", "Bạn đã duyệt thiết kế vào {d}. Chúng tôi đang xuất file hoàn chỉnh."],
@@ -188,7 +215,6 @@ window.D8_DICT = {
   "p.drop.s": ["STL, PLY, OBJ, exocad or 3Shape exports, photos, ZIP · up to 300 MB per case", "STL, PLY, OBJ, file xuất exocad hoặc 3Shape, ảnh, ZIP · tối đa 300 MB mỗi ca"],
   "p.drop.dicom": ["For DICOM/CBCT, zip the folder first.", "Với phim CBCT (DICOM), hãy nén cả thư mục thành ZIP trước."],
   "p.ms.h": ["Messages", "Tin nhắn"],
-  "p.ms.sub": ["Talk directly with the designer on this case.", "Trao đổi trực tiếp với kỹ thuật viên thiết kế phụ trách ca này."],
   "p.ms.none": ["No messages yet. Ask a question or add details here.", "Chưa có tin nhắn. Đặt câu hỏi hoặc bổ sung thông tin tại đây."],
   "p.ms.ph": ["Write a message…", "Viết tin nhắn…"],
   "p.ms.phc": ["Describe the changes you'd like (tooth, area, what to adjust)…", "Mô tả chỉnh sửa bạn muốn (răng nào, vùng nào, chỉnh thế nào)…"],
@@ -254,27 +280,6 @@ window.D8_DICT = {
   "p.pf.save": ["Save profile", "Lưu hồ sơ"],
   "p.pf.saved": ["Profile saved.", "Đã lưu hồ sơ."],
   "p.pf.ok": ["Saved", "Đã lưu"],
-  "bill.pay": ["Payment", "Thanh toán"],
-  "pay.due.h": ["Payment due", "Cần thanh toán"],
-  "pay.for": ["Design fee for case {id}", "Phí thiết kế cho ca {id}"],
-  "pay.tbd": ["Amount to be confirmed", "Số tiền sẽ được xác nhận"],
-  "pay.pp": ["Pay with PayPal", "Trả qua PayPal"],
-  "pay.card": ["Pay by card", "Trả bằng thẻ"],
-  "pay.safe": ["Processed securely by PayPal or Stripe. We never see or store your card details.", "Thanh toán qua PayPal hoặc Stripe. Chúng tôi không xem và không lưu thông tin thẻ của bạn."],
-  "pay.none": ["We'll send you payment details shortly. Questions about this payment?", "Chúng tôi sẽ gửi thông tin thanh toán cho bạn sớm. Có câu hỏi về khoản này?"],
-  "pay.wamsg": ["Hi Danny, a question about the payment for case {id}.", "Chào Danny, mình muốn hỏi về thanh toán cho ca {id}."],
-  "pay.ok": ["Payment received. Thank you!", "Đã nhận thanh toán. Cảm ơn bạn!"],
-  "pay.cancel": ["Payment cancelled. You can pay any time from this page.", "Đã hủy thanh toán. Bạn có thể thanh toán lại bất cứ lúc nào ở trang này."],
-  "pay.wait": ["We haven't received the payment yet. If you just paid, this page will update shortly.", "Chưa nhận được thanh toán. Nếu bạn vừa trả, trang sẽ tự cập nhật sau ít phút."],
-  "pay.held": ["PayPal is reviewing this payment. We'll mark the case paid as soon as it clears.", "PayPal đang xét duyệt khoản thanh toán này. Ca sẽ được đánh dấu đã trả ngay khi hoàn tất."],
-  "pay.paidline": ["{amt} via {via} on {d}", "{amt} qua {via} ngày {d}"],
-  "pay.sent": ["Payment sent. We'll confirm it as soon as it arrives.", "Đã gửi thanh toán. Chúng tôi sẽ xác nhận ngay khi nhận được."],
-  "pay.check.h": ["Payment being confirmed", "Đang xác nhận thanh toán"],
-  "pay.check.p": ["Thank you. We'll confirm your payment as soon as it reaches us; this page will then show the case as paid.", "Cảm ơn bạn. Chúng tôi sẽ xác nhận ngay khi nhận được tiền; sau đó trang này sẽ hiện ca đã thanh toán."],
-  "pay.other": ["Paid by bank transfer or Payoneer?", "Đã trả bằng chuyển khoản hoặc Payoneer?"],
-  "pay.other.l": ["How did you pay? (transfer reference, date)", "Bạn trả bằng cách nào? (mã giao dịch, ngày)"],
-  "pay.other.ph": ["How did you pay, and what is the reference?", "Bạn đã trả bằng cách nào, mã giao dịch là gì?"],
-  "pay.other.b": ["Tell D.EIGHT", "Báo cho D.EIGHT"],
   "p.ms.sent": ["Sent", "Đã gửi"],
   "p.pf.note": ["Your name and photo come from Google. Change them in your Google account.", "Họ tên và ảnh lấy từ Google. Muốn đổi, hãy đổi trong tài khoản Google."],
   "p.pf.out": ["Sign out", "Đăng xuất"],
@@ -308,7 +313,7 @@ window.D8_DICT = {
 };
 </script>
 <script src="/shell.js?v=2026-12-05.1" defer></script>
-<script src="/portal.js?v=2026-11-25.5" defer></script>
+<script src="/portal.js?v=2026-12-22.1" defer></script>
 </head>
 <body data-page="portal" data-title-key="title">
 <div id="d8-header"></div>

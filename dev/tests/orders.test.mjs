@@ -15,9 +15,9 @@ let r;
 
 // ---------- settings: online payment and automatic free trial are off until switched on
 r = await owner("/api/settings");
-ok(r.status === 200 && r.data.settings.onlinePay === false && r.data.settings.autoTrial === false && r.data.db === true, "settings: payments + auto trial off, database on");
+ok(r.status === 200 && !("onlinePay" in r.data.settings) && r.data.settings.autoTrial === false && r.data.db === true, "settings: no online payment, auto trial off, database on");
 r = await (await fetch(B + "/api/config")).json();
-ok(r.pay && r.pay.paypal === false && r.pay.stripe === false && r.db === true, "config: no online payment while switched off");
+ok(!("pay" in r) && r.db === true, "config: no online payment on the site");
 
 // ---------- product codes
 r = await owner("/api/products/sample", { method: "POST" });
@@ -139,7 +139,7 @@ const kRow = r.data.items.find((x) => x.id === o1.id);
 ok(kRow && !("total" in kRow) && !("paid" in kRow) && !("subtotal" in kRow) && !("currency" in kRow), "KTV list has no money fields (only their own pay)");
 r = await ktv("/api/orders/" + o1.id);
 ok(r.status === 200 && r.data.items.length === 2 && r.data.items.every((x) => !("price" in x) && !("amount" in x)) && !r.data.customer && !r.data.payments, "KTV order page: items without prices, no customer contact, no payments");
-ok(r.data.order.customer_name === "Dr Jake – Colorado", "KTV sees which customer the order is for");
+ok(r.data.order.customer_name === "" && r.data.order.clinic === "" && !!r.data.order.customer_code, "KTV sees the customer's code, not their name or clinic (owner's rule 2026-12-22)");
 for (const [p, label] of [["/api/prices?customer=" + jake, "price list"], ["/api/customers", "customers"], ["/api/reports", "reports"], ["/api/payments", "payments"],
   ["/api/techrates", "KTV pay rates"], ["/api/export", "export"], ["/api/prices?all=1", "all prices"]]) {
   r = await ktv(p);
@@ -454,13 +454,13 @@ const robots = await (await fetch(B + "/robots.txt")).text();
 ok(/Allow: \/v\//.test(robots) && /Allow: \/og\//.test(robots), "robots.txt lets chat apps read link previews");
 
 // ---------- settings changes
-r = await ktv("/api/settings", { method: "POST", body: { onlinePay: true } });
+r = await ktv("/api/settings", { method: "POST", body: { autoTrial: true } });
 ok(r.status === 403, "KTV cannot change settings");
-r = await owner("/api/settings", { method: "POST", body: { onlinePay: true } });
-ok(r.data.settings.onlinePay === true, "owner switches online payment on");
+r = await owner("/api/settings", { method: "POST", body: { autoTrial: true } });
+ok(r.data.settings.autoTrial === true, "owner switches the automatic trial on");
 await new Promise((res) => setTimeout(res, 50));
-r = await owner("/api/settings", { method: "POST", body: { onlinePay: false } });
-ok(r.data.settings.onlinePay === false, "and off again");
+r = await owner("/api/settings", { method: "POST", body: { autoTrial: false } });
+ok(r.data.settings.autoTrial === false, "and off again");
 
 // ---------- customer codes (owner's rule): DR / LAB + year + running number of the year, the prefix follows the kind
 const yr = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 4);

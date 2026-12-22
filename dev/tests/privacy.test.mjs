@@ -112,7 +112,7 @@ await no("/api/staff", "A cannot see staff and permissions");
 await no("/api/roles", "A cannot change roles", { method: "POST", body: { roles: {} } });
 await no("/api/admin/users", "A cannot see accounts");
 await no("/api/settings", "A cannot read settings");
-await no("/api/settings", "A cannot change settings", { method: "POST", body: { onlinePay: true } });
+await no("/api/settings", "A cannot change settings", { method: "POST", body: { autoTrial: true } });
 await no("/api/messages", "A cannot read contact messages");
 await no(`/api/jobs/${job.id}/assign`, "A cannot assign cases", { method: "POST", body: { designer: A } });
 r = await ka(`/api/orders/${oa.id}/act`, { method: "POST", body: { action: "deliver" } });

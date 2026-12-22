@@ -1,13 +1,13 @@
 # D.EIGHT DESIGN CENTER site — notes for working on this repo
 
 Cloudflare Pages project `d8-3d` (advanced mode: `public/_worker.js`, KV binding `CASES`, D1 binding `DB` = `d8-db`
-for the order book; optional `AI`, `FILES` R2, PayPal/Stripe secrets). Push to `main` deploys to https://d8-3d.pages.dev in 1–2 minutes. README.md (Vietnamese)
+for the order book; optional `AI`, `FILES` R2). Push to `main` deploys to https://d8-3d.pages.dev in 1–2 minutes. README.md (Vietnamese)
 describes features and setup.
 
 ## Rule: test everything before every push
 The owner wants the site to run without errors or jank, and every new feature checked for conflicts with the old ones.
 
-1. Run `dev/tests/run.sh` (starts the local emulator with payment/AI mocks, then without them). Every suite must pass.
+1. Run `dev/tests/run.sh` (starts the local emulator with AI mocks, then without them). Every suite must pass.
 2. New feature → add checks to the matching suite (API: `*.test.mjs`; browser: `*_ui.py`), including permission
    checks for the workspace roles and what customers must NOT see (price, staff, internal notes, design files).
 3. Look at the screenshots it writes (light and dark, desktop and phone) for layout problems.
@@ -97,20 +97,31 @@ The owner wants the site to run without errors or jank, and every new feature ch
   `customer_logins` of that customer sees all its orders: `/api/my/orders` (list; an order from a portal case is left out
   only for the account that sent that case), `/api/my/orders/<id>` (status, details, sent files; no chat, staff, price),
   `/files/<fid>` (download, 402 while locked) and `/files/<fid>/thumb`. "Pay first" on the customer record (customers.edit
-  or billing.edit): book orders lock while total − paid > 0 (charge orders), portal-case orders while the case pay is due /
-  check (`filesLocked`). A portal case shows its order's sent files (`jobView` `sent`, `sentLocked`), and sending one marks
+  or billing.edit): every order locks while total − paid > 0 in the order book (charge orders, `filesLocked`); the customer is asked
+  to message us, no amount is shown. A portal case shows its order's sent files (`jobView` `sent`, `sentLocked`), and sending one marks
   the case updated by D.EIGHT. Order page `portal` = {accounts, canSend, payFirst/locked only for money viewers}.
   Portal page `#/order/<id>`; the 3D viewer is loaded there only when asked and speaks EN/VI (`L()` in `viewer3d.js`,
   the workspace stays Vietnamese). Tests: `sent.test.mjs` (also R2), `sent_ui.py` (light and dark).
+- Notes for the customer (owner's request 2026-12-22): the KTV writes what the customer should know in a box of its own ("Note cho
+  khách", `D8.custNotes` in `orders.js`, on the order page and the case page); the customer reads it on that case ("Case notes"), signed
+  D.EIGHT, never a KTV name. D1 `order_notes` (schema v12): `kind` ask = "Cần trao đổi" (chip in the list, bell, open until `done`) or
+  info; `vi` + `en` (the KTV checks the English copy from `/notes/translate` before sending). `/api/orders/<id>/notes[/<nid>]`:
+  written by the KTV of the order, `cases.deliver` or `cases.chat` (`canNote`), not QC; a KTV changes only their own notes and
+  `contactIn` refuses a phone, email, link or chat app in them. Each change leaves a line in the team chat. Customer side: `updates`
+  on `/api/my/orders/<id>` and on the case; `asks` / `notesAt` in both lists. Tests: `notes.test.mjs`, `notes_ui.py`.
+- Customers and KTVs are kept apart (owner's rule 2026-12-22): `seesCust(who)` (customers.view, cases.customer or orders.edit) decides who
+  sees the customer's name, clinic and sender; a KTV or QC gets the customer code, doctor and patient only (`orderOut`, `jobView`,
+  `jobItem`, typing). Messages with the customer still go through `cases.chat`.
+- Money on the customer's side (owner's rule 2026-12-22): no payment on the site (PayPal / Stripe code, `onlinePay`, "show prices" are
+  gone; never bring them back without the owner). The customer sees only the cost the OWNER TYPES per order: card "Chi phí khách xem"
+  (`D8.custCost`, `POST /api/orders/<id>/cost {fee, paid, note}`, billing.edit), columns `orders.fee` (NULL = not filled in, nothing
+  shows), `fee_paid`, `fee_note`. It shows on the case (`cost`), as totals on the list (`costs`) and in the summary table `#/costs`
+  (`/api/my/orders/costs`). Never worked out from the order book (its total is only a "Lấy theo sổ đơn" shortcut); cleared when the
+  order's currency changes. Tests: `costs.test.mjs`, `pay.test.mjs`, `notes_ui.py`.
 - Price walls (owner's rule 2026-11-25): a KTV or QC never sees what a customer pays (own prices, list / MID / MIN, totals,
-  payments, balances); a customer never sees what a KTV is paid, list or level prices. A KTV sees only their own pay.
-  "Show prices" per customer (`customers.show_prices`, schema v11, default off, switched with billing.edit only, the field only
-  for money viewers): the portal then shows `charges` on the order page and the portal case (`orderCharges`: services in
-  English with the customer's unit price, qty, amount, surcharge %, adjustment, total, paid, due; never codes, item notes or
-  tech cost) and on the list each order's `money` plus `balance` (`customerBalance`, the same sums as the staff's customer
-  stats). No price-list page for customers yet (owner: later, when there are more customers). `dev/tests/prices.test.mjs`
-  gives every price a number found nowhere else and reads ~38 workspace pages as the KTV, the QC and another KTV, and the
-  portal pages as the customer, before and after "show prices": keep it green and add new pages to its list.
+  payments, balances, the typed cost); a customer never sees what a KTV is paid, list or level prices, or the order book's own
+  amounts. A KTV sees only their own pay. `dev/tests/prices.test.mjs` gives every price a number found nowhere else and reads ~38
+  workspace pages as the KTV, the QC and another KTV, and the portal pages as the customer: keep it green and add new pages to its list.
 - Link panel (owner's request 2026-12-17): `D8.linkPanel(root, prefix)` in `admin.js` draws the link, QR, case-total box, EN / VI
   message with copy, and the preview picture with its angle; ids are prefix + name ("" on the 3D links page, so its ids stay
   `msgEn`, `snapTake`…; "o-" on the order page). The order page's "Link xem 3D" card has "Tin nhắn & ảnh" per link (details from
@@ -127,7 +138,7 @@ The owner wants the site to run without errors or jank, and every new feature ch
   `/api/my/preview/<cid>[/orders…|/jobs[/<case>]]` (`previewAs`, GET only) gives exactly what that record's accounts see
   (`myOrders(…, pv)`: all accounts at once; portal cases of any of them), files and pictures through the preview. The portal
   in preview shows a yellow bar, greets the customer, and is read only: no new case or profile, buttons shown switched off,
-  no live poll, typing, payment, approval, upload, message or saved translation. Never link a staff account to a customer
+  no live poll, typing, approval, upload, message or saved translation. Never link a staff account to a customer
   record to try the portal (linking moves that account's portal orders to the customer). Tests: `prices.test.mjs`, `sent_ui.py`.
 - Customer codes (owner's rule): `DR` (doctor / clinic) or `LAB` + year + running number shared by both (DR202601, LAB202602), given by
   the server; the prefix follows the kind. Price levels: list price (MAX) = prices.customer_id 0, MID = -2, MIN = -3; `customers.tier`
@@ -157,7 +168,7 @@ The owner wants the site to run without errors or jank, and every new feature ch
 - KTV privacy (owner's rule, `dev/tests/privacy.test.mjs` with two KTVs): a KTV sees only what is assigned to them; `/api/staff/team`
   leaves out the other KTVs for a KTV who does not run the team; 3D links carry their maker (`u`) and are listed / deleted
   only by them unless `links.all`; `/api/settings` needs staff.manage or billing.edit.
-- Settings KV `cfg:settings`: `onlinePay` and `autoTrial` are OFF by default (owner's choice); `spamWords` / `blockEmails` are the owner's
+- Settings KV `cfg:settings`: `autoTrial` is OFF by default (owner's choice); `spamWords` / `blockEmails` are the owner's
   own block lists (newline-joined, lower case).
 - "Request" form on every public page (owner's request 2026-12-05): header button `.sh-req` (phone: `.sh-req-d` in the menu),
   footer link and any `[data-request="price|quote|trial|other"]` open one `<dialog id="rqDlg">` built by `shell.js` (not in the
@@ -188,7 +199,7 @@ The owner wants the site to run without errors or jank, and every new feature ch
   people saved within a minute): table `jobs` (schema v5: id, owner, designer, qc_by, stage, status, created, updated, `ver`,
   `meta` = the old KV list metadata, `doc` = the whole case JSON). `saveJob` updates `WHERE ver = ?`; 0 rows → conflict error →
   `handleJobs` runs the whole case request again on the fresh case (up to 6 times, then 409). Work that must not run twice
-  (payment page, AI calls) goes through `memo`. Outside case requests use `updateJob(env, id, fn)`. `__ver` is a non-enumerable
+  (AI calls) goes through `memo`. Outside case requests use `updateJob(env, id, fn)`. `__ver` is a non-enumerable
   property, never in JSON. Cases the old site saved in KV are copied by `kvJobsLeft` (100 per call, lists stay complete
   meanwhile; meta `jobs_kv` = when nothing was left; re-checked once a minute for 15 minutes, then never), or one by one when
   opened (`loadJob`). The KV `job:` / `own:` copies are left as a backup of the day of the move; never write cases to KV while
@@ -205,5 +216,4 @@ The owner wants the site to run without errors or jank, and every new feature ch
 - `public/_worker.js`: API. Staff/roles in KV `cfg:staff` and `cfg:roles`; owners = `ADMIN_EMAILS`.
   Every staff endpoint checks a permission (`can(...)`); `jobView` strips fields per viewer.
 - Motion rules: 200–300 ms, ease-out curves, transform/opacity only, off under `prefers-reduced-motion`.
-- Payments: provider success sets `pay = "check"`; only staff with `billing.edit` confirm it (`/pay/confirm`).
 - The owner communicates in Vietnamese; English text shown to customers needs a Vietnamese copy for the owner.

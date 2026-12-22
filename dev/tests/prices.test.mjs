@@ -58,7 +58,7 @@ r = await key("/api/jobs/" + jid);
 const poid = r.data.job.orderId;
 await key("/api/orders/" + poid, { method: "POST", body: { designer: ktvMail, items: [{ product: code, qty: 2 }] } });
 
-// ---------- the customer, while their record does not show prices: no money at all
+// ---------- the customer: no money at all (owner's rule 2026-12-22)
 const custPages = ["/api/me", "/api/my/profile", "/api/my/jobs", "/api/jobs/" + jid, "/api/my/orders", "/api/my/orders/" + oid, "/api/my/orders/" + poid, "/api/config"];
 const scanCustomer = async (nums) => {
   const out = [];
@@ -66,19 +66,12 @@ const scanCustomer = async (nums) => {
   return out;
 };
 let cleaks = await scanCustomer({ ...CUST, ...TECH });
-ok(!cleaks.length, "prices off: the customer sees no money" + (cleaks.length ? " — " + cleaks.join(" | ") : ""));
+ok(!cleaks.length, "the customer sees no money" + (cleaks.length ? " — " + cleaks.join(" | ") : ""));
 
-// ---------- "show prices" is switched on the customer record, only by someone who may change money
-for (const [who, label] of [[ktv, "the KTV"], [qc, "the QC"], [A, "the customer"]]) {
-  r = await who(`/api/customers/${cid}/showprices`, { method: "POST", body: { on: true } });
-  ok(r.status === 403 || r.status === 401, label + " cannot switch prices on (" + r.status + ")");
-}
+// ---------- the old "show prices" switch is gone, also for a record that had it on
 r = await key(`/api/customers/${cid}/showprices`, { method: "POST", body: { on: true } });
-ok(r.status === 200 && r.data.show_prices === true, "the owner shows this customer their prices");
-r = await key("/api/customers/" + cid);
-ok(r.data.customer.show_prices === true, "the customer record says so");
-r = await ktv("/api/customers/" + cid);
-ok(!("show_prices" in (r.data.customer || {})), "a KTV does not even see the switch (" + r.status + ")");
+ok(r.status === 404, "nobody can show prices to a customer any more (" + r.status + ")");
+await fetch(B + "/__test/exec", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sql: "UPDATE customers SET show_prices = 1 WHERE id = ?", params: [cid] }) }).catch(() => {});
 
 // ---------- every page the workspace uses, read by the KTV of the order, the QC, and another KTV (prices shown to the customer)
 const enc = encodeURIComponent;
@@ -108,35 +101,13 @@ for (const [who, email, label, ownPay] of [[ktv, ktvMail, "KTV of the order", tr
 r = await ktv(`/api/tech/${enc(ktvMail)}?month=${month}&basis=received`);
 ok(r.status === 200 && JSON.stringify(r.data).includes(TECH.cost), "the KTV sees their own pay for the order");
 
-// ---------- the customer with prices shown: their own prices, totals and balance; never the KTV's pay, list or level prices
+// ---------- the customer whose record had prices switched on before: still no money anywhere
+cleaks = await scanCustomer({ ...CUST, ...TECH });
+ok(!cleaks.length, "a record with the old switch on: still no money" + (cleaks.length ? " — LEAK " + cleaks.join(" | ") : ""));
 r = await A("/api/my/orders");
-const row = (r.data.items || []).find((x) => x.id === oid), bal = (r.data.balance || []).find((x) => x.currency === "USD") || {};
-ok(row && row.money && row.money.total === +CUST.total && row.money.paid === +CUST.paid && row.money.due === +CUST.due, "list: the order's total, paid and left to pay");
-ok(bal.billed === 2 * +CUST.total && bal.paid === +CUST.paid && bal.due === Math.round((2 * +CUST.total - +CUST.paid) * 100) / 100 && bal.credit === 0, "list: the account balance as the staff see it " + JSON.stringify(bal));
+ok(!("balance" in r.data) && r.data.items.every((x) => !("money" in x)), "list: no balance, no amounts");
 r = await A("/api/my/orders/" + oid);
-const ch = r.data.order.charges || {}, it = (ch.items || [])[0] || {};
-ok(ch.total === +CUST.total && ch.paid === +CUST.paid && ch.due === +CUST.due && ch.currency === "USD", "order page: total, paid, left to pay");
-ok(it.qty === 2 && it.price === +CUST.price && it.amount === +CUST.total && it.name === svc, "order page: the service in English, 2 × the customer's own price");
-ok(!JSON.stringify(ch).includes(code) && !("note" in it) && !("product" in it), "order page: no product code or item note");
-r = await A("/api/jobs/" + jid);
-ok(r.data.job.charges && r.data.job.charges.total === +CUST.total && !("orderId" in r.data.job), "the portal case shows the money of its order");
-cleaks = await scanCustomer({ ...TECH, list: CUST.list, mid: CUST.mid, min: CUST.min });
-ok(!cleaks.length, "prices on: still no KTV pay, no list or level prices" + (cleaks.length ? " — LEAK " + cleaks.join(" | ") : ""));
-// a same-day surcharge shows as its own line
-r = await key("/api/orders", { method: "POST", body: { customer_id: cid, received: day, ref: "PW-2", adj_pct: 50, items: [{ product: code, qty: 1 }] } });
-const o2 = r.data.order;
-r = await A("/api/my/orders/" + o2.id);
-ok(r.data.order.charges.adj_pct === 50 && r.data.order.charges.subtotal === +CUST.price && r.data.order.charges.total === o2.total, "a 50% same-day surcharge: subtotal, surcharge, total " + o2.total);
-// a free order says so, and asks nothing
-r = await key("/api/orders", { method: "POST", body: { customer_id: cid, received: day, ref: "PW-3", charge: "free", items: [{ product: code, qty: 1 }] } });
-const o3 = r.data.order;
-r = await A("/api/my/orders/" + o3.id);
-ok(r.data.order.charges.charge === "free" && r.data.order.charges.total === 0 && r.data.order.charges.due === 0, "a free order: no charge, nothing to pay");
-// switched off again: the money disappears
-r = await key(`/api/customers/${cid}/showprices`, { method: "POST", body: { on: false } });
-r = await A("/api/my/orders/" + oid);
-ok(!("charges" in r.data.order) && !(await A("/api/my/orders")).data.balance, "switched off: no money on the order or the list");
-r = await key(`/api/customers/${cid}/showprices`, { method: "POST", body: { on: true } });
+ok(!("charges" in r.data.order) && !("due" in r.data.order), "order page: no charges");
 for (const p of ["/api/orders/" + oid, `/api/orders/${oid}/chat?after=0`, "/api/tech", "/api/techrates", `/api/prices?customer=${cid}`, "/api/products", "/api/reports"]) {
   const res = await fetch(B + p, { headers: A.headers });
   ok(res.status === 401 || res.status === 403, "customer: no staff page " + p + " (" + res.status + ")");
@@ -155,10 +126,10 @@ for (const [who, label] of [[ktv, "the KTV"], [qc, "the QC"], [ktv2, "another KT
 }
 ok(true, "KTV, QC, another KTV and the customer cannot use the preview (403 on every preview page)");
 r = await mgr(pv);
-ok(r.status === 200 && r.data.customer.id === cid && r.data.customer.show_prices === true && r.data.accounts === 1, "a manager opens the preview of the customer");
+ok(r.status === 200 && r.data.customer.id === cid && !("show_prices" in r.data.customer) && r.data.accounts === 1, "a manager opens the preview of the customer");
 const mine = (await A("/api/my/orders")).data, seen = (await mgr(pv + "/orders")).data;
-ok(JSON.stringify(seen.items.map((x) => x.id).sort()) === JSON.stringify(mine.items.map((x) => x.id).sort()) && JSON.stringify(seen.balance) === JSON.stringify(mine.balance),
-  "preview list = what the customer's account sees (same orders, same balance)");
+ok(JSON.stringify(seen.items.map((x) => x.id).sort()) === JSON.stringify(mine.items.map((x) => x.id).sort()) && !("balance" in seen),
+  "preview list = what the customer's account sees (same orders, no money)");
 const a1 = (await A("/api/my/orders/" + oid)).data.order, p1 = (await mgr(pv + "/orders/" + oid)).data.order;
 ok(JSON.stringify(a1) === JSON.stringify(p1), "preview order page = the customer's order page, field for field");
 ok((await mgr(pv + "/orders/" + poid)).data.order.case === jid, "an order from the customer's portal case points to the case in the preview too");
@@ -166,16 +137,16 @@ r = await mgr(pv + "/jobs");
 ok((r.data.items || []).some((x) => x.id === jid), "preview: the customer's portal cases");
 r = await mgr(pv + "/jobs/" + jid);
 const aj = (await A("/api/jobs/" + jid)).data.job;
-ok(r.status === 200 && r.data.job.charges && r.data.job.charges.total === aj.charges.total && !("designer" in r.data.job) && !("team" in r.data.job) && !("ai" in r.data.job),
+ok(r.status === 200 && !("charges" in r.data.job) && !("charges" in aj) && !("designer" in r.data.job) && !("team" in r.data.job) && !("ai" in r.data.job),
   "preview case page = the customer's view (no designer, team notes or AI notes)");
 let res = await fetch(B + pv + `/orders/${oid}/files/PriceWall1`, { headers: mgr.headers });
 ok(res.status === 200 && (await res.arrayBuffer()).byteLength === 2000, "preview: the sent file downloads");
 cleaks = [];
 for (const p of [pv, pv + "/orders", pv + "/orders/" + oid, pv + "/orders/" + poid, pv + "/jobs", pv + "/jobs/" + jid]) {
-  const bad = found(await (await fetch(B + p, { headers: mgr.headers })).text(), { ...TECH, list: CUST.list, mid: CUST.mid, min: CUST.min });
+  const bad = found(await (await fetch(B + p, { headers: mgr.headers })).text(), { ...TECH, ...CUST });
   if (bad.length) cleaks.push(p + " → " + bad.join(", "));
 }
-ok(!cleaks.length, "preview: no KTV pay, no list or level prices (only what the customer sees)" + (cleaks.length ? " — " + cleaks.join(" | ") : ""));
+ok(!cleaks.length, "preview: no money at all (only what the customer sees)" + (cleaks.length ? " — " + cleaks.join(" | ") : ""));
 r = await mgr(pv + "/orders/" + oid, { method: "POST", body: {} });
 ok(r.status === 405, "preview is read only (" + r.status + ")");
 r = await mgr("/api/my/preview/999999");
@@ -191,7 +162,6 @@ const cidB = r.data.customer.id;
 r = await key("/api/pricelist", { method: "POST", body: { target: "customer", customer_id: cidB, currency: "USD", items: PL(+CB.own) } });
 ok(r.status === 200, "customer B's own price list is imported");
 await key(`/api/customers/${cidB}/logins`, { method: "POST", body: { email: emB } });
-await key(`/api/customers/${cidB}/showprices`, { method: "POST", body: { on: true } });
 r = await key("/api/orders", { method: "POST", body: { customer_id: cidB, received: day, patient: "Other Patient", ref: "PB-1", items: [{ product: code, qty: 2 }] } });
 ok(r.status === 201 && r.data.order.total === +CB.total, "customer B's order at B's own price: " + (r.data.order && r.data.order.total));
 const oidB = r.data.order.id;
@@ -266,7 +236,7 @@ ok(!(await A("/api/my/orders")).data.items.some((x) => x.id === oidB), "customer
 cleaks = await scanCustomer({ bOwn: CB.own, bTotal: CB.total });
 ok(!cleaks.length, "customer A never sees B's prices" + (cleaks.length ? " — " + cleaks.join(" | ") : ""));
 r = await Bc("/api/my/orders/" + oidB);
-ok(r.status === 200 && r.data.order.charges && r.data.order.charges.total === +CB.total, "customer B sees their own order at their own price");
+ok(r.status === 200 && !("charges" in r.data.order), "customer B opens their own order, without a price");
 const bLeaks = [];
 for (const p of ["/api/me", "/api/my/profile", "/api/my/jobs", "/api/my/orders", "/api/my/orders/" + oidB, "/api/config"]) {
   const bad = found(await (await fetch(B + p, { headers: Bc.headers })).text(), { ...CUST, ...TECH });

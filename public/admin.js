@@ -60,13 +60,10 @@
   let caseLive = null, caseTyping = null, caseTypingNow = null; // live poll and typing ping of the open case
   let busy = false;
   const aiTried = new Set(); // cases whose summary was requested automatically in this visit
-  const payChecked = new Set(); // cases whose open payments were checked with PayPal/Stripe in this visit
-  let payCfg = {}, dbOn = false;
-  D8.config().then((c) => { payCfg = (c && c.pay) || {}; dbOn = !!(c && c.db); });
-  const payOnline = () => !!(payCfg.paypal || payCfg.stripe);
+  let dbOn = false;
+  D8.config().then((c) => { dbOn = !!(c && c.db); });
   const VIA = { paypal: "PayPal", stripe: "Thẻ (Stripe)", manual: "Chuyển khoản / thủ công", claim: "khách tự chuyển (chuyển khoản / Payoneer…)" };
   let jobWho = "";
-  const TRY_STATE = { open: "đang chờ khách trả", held: "PayPal đang giữ tiền để xét duyệt", paid: "đã trả", dead: "đã hủy / hết hạn" };
 
   /* ------------------------------------------------------------ band + panels */
   const BANDS = {
@@ -294,6 +291,7 @@
         if (!current || current.id !== id) return false;
         const box = $("composer");
         if ((box && box.value.trim()) || ($("outList") && $("outList").children.length)) return false;
+        if ([...document.querySelectorAll("#jobNotes textarea")].some((t) => t.value.trim()) || ($("jobFee") && $("jobFee").contains(document.activeElement))) return false; // a note or the cost for the customer is being written
         current = j; drawCase(j); return true;
       },
     });
@@ -447,16 +445,13 @@
       </form>` : ""}
     </section>` : "";
 
-    // billing (with the order book on, money lives in the order; this card is for online payment)
+    // billing (with the order book on, money lives in the order; this card is for a site without it)
     let billing = "";
     const orderCard = j.orderId && dbOn ? `<section class="card" id="jobOrder"><div class="card-head-row"><h2 class="h-caps">Đơn hàng</h2><a class="btn small" href="#orders/${esc(j.orderId)}">Mở đơn</a></div>
-      <p class="job-ocode">${esc(j.order || "")}</p><div id="jobOrderBody"><p class="muted" style="margin:0">Đang tải…</p></div></section>` : "";
-    if (can("billing.view") && "pay" in j && (!dbOn || payOnline() || ["due", "check"].includes(j.pay))) {
+      <p class="job-ocode">${esc(j.order || "")}</p><div id="jobOrderBody"><p class="muted" style="margin:0">Đang tải…</p></div></section>${can("billing.view") ? '<section class="card o-fee" id="jobFee" hidden></section>' : ""}` : "";
+    if (can("billing.view") && "pay" in j && (!dbOn || ["due", "check"].includes(j.pay))) {
       const tu = trialUse(j.owner);
       const left = TRIAL_CREDIT - tu.used;
-      const tries = (j.payTries || []).filter((t) => t.state !== "paid");
-      const openTry = tries.some((t) => t.state === "open" || t.state === "held");
-      const online = [payCfg.paypal ? "PayPal" : "", payCfg.stripe ? "Stripe" : ""].filter(Boolean);
       const edit = can("billing.edit");
       const p = j.paid || {};
       const pend = j.pay === "check" ? `<div class="pay-box"><b>Khách báo đã thanh toán ${esc(money(p.amount || 0))}</b> qua ${esc(VIA[p.via] || p.via || "")}${p.ref ? " · mã " + esc(p.ref) : ""} lúc ${esc(D8.fmtDate(p.at, true))}.
@@ -465,8 +460,6 @@
       billing = `<section class="card"><h2 class="h-caps" style="margin-bottom:6px">Báo giá &amp; thanh toán</h2>
         ${pend}
         ${j.pay === "paid" && p.amount != null ? `<div class="ai-ok" style="margin:0 0 14px">Đã nhận ${esc(money(p.amount))} qua ${esc(VIA[p.via] || p.via)}${p.ref ? ` · mã ${esc(p.ref)}` : ""}${p.confirmedAt ? ` · xác nhận ${esc(D8.fmtDate(p.confirmedAt, true))}${p.confirmedBy ? " bởi " + esc(teamName(p.confirmedBy) || p.confirmedBy) : ""}` : ""}</div>` : ""}
-        ${tries.length ? `<ul class="pay-tries">${tries.map((t) => `<li>${esc(VIA[t.via] || t.via)} · ${esc(money(t.amount))} · ${esc(D8.fmtDate(t.at, true))} · <b>${esc(TRY_STATE[t.state] || t.state)}</b></li>`).join("")}</ul>
-          ${openTry ? `<button class="btn small" type="button" id="payCheck" style="margin:0 0 14px">Kiểm tra thanh toán</button>` : ""}` : ""}
         ${edit ? `<form id="billForm" style="display:grid;gap:12px">
           <div><label class="field-label" for="billPrice">Giá ca (USD)</label><input class="input" id="billPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${typeof j.price === "number" ? j.price : ""}" placeholder="Giá ca bao nhiêu?"></div>
           <div><label class="field-label" for="billDue">Số tiền khách cần trả (USD)</label><input class="input" id="billDue" type="number" min="0" step="0.01" inputmode="decimal" value="${typeof j.due === "number" ? j.due : ""}" placeholder="Khách cần trả bao nhiêu?">
@@ -504,7 +497,7 @@
       ${st === "approved" ? `<div class="pt-alert ok">${ICON.check}<div>Khách đã duyệt lúc ${esc(D8.fmtDate(j.approvedAt || j.updated, true))}. Xuất file hoàn chỉnh rồi giao cho khách.</div></div>` : ""}
       ${j.pay === "check" && can("billing.edit") ? `<div class="pt-alert info">${ICON.warn}<div>Khách báo đã thanh toán. Kiểm tra tiền đã về rồi bấm xác nhận ở mục Báo giá &amp; thanh toán.</div></div>` : ""}
       <div class="pt-grid">
-        <div>${wfCard}${custCard}${designCard}${linkCard}${outCard}${chatCard}</div>
+        <div>${wfCard}${(can("cases.notes") || can("cases.chat")) && j.orderId && dbOn ? '<section class="card o-notes" id="jobNotes"></section>' : ""}${custCard}${designCard}${linkCard}${outCard}${chatCard}</div>
         <aside>${can("ai.use") ? `<section class="card" id="aiSumCard" hidden><div class="card-head-row"><h2 class="h-caps" style="display:flex;align-items:center;gap:8px">Tóm tắt cho KTV <span class="ai-tag">AI</span></h2>
             <button class="btn small" type="button" id="aiSumBtn">${j.ai && j.ai.sum ? "Làm mới" : "Tạo tóm tắt"}</button></div>
           <div id="aiSumBody">${j.ai && j.ai.sum ? `<p class="ai-sum">${esc(j.ai.sum)}</p><p class="ai-meta">Tạo lúc ${esc(D8.fmtDate(j.ai.sumAt, true))}${j.ai.sumUpd < j.updated ? " · <b>ca đã có cập nhật sau bản tóm tắt này</b>" : ""}. AI có thể sai, đối chiếu lại phiếu gốc.</p>` : '<p class="muted" style="margin:0">AI đọc phiếu chỉ định và tin nhắn của khách rồi tóm tắt bằng tiếng Việt.</p>'}</div></section>` : ""}
@@ -516,11 +509,13 @@
     if (th) { if (keepBottom) th.scrollTop = th.scrollHeight; D8.wireThread(th, j, "vi"); }
     D8.chatBub.wire(j, "admin");
     if ($("jobChat") && D8.orderChat) D8.orderChat($("jobChat"), j.orderId);
+    if ($("jobNotes") && D8.custNotes) D8.custNotes($("jobNotes"), j.orderId);
     if ($("jobOrderBody")) api("/api/orders/" + j.orderId).then((d) => {
       const o = d.order, box = $("jobOrderBody"); if (!box || !current || current.id !== j.id) return;
-      box.innerHTML = `<dl class="dl"><div><dt>Khách</dt><dd>${esc(o.customer_code + " — " + o.customer_name)}</dd></div><div><dt>Hạng mục</dt><dd>${esc(o.items_text || "Chưa có")}</dd></div>
+      box.innerHTML = `<dl class="dl"><div><dt>Khách</dt><dd>${esc([o.customer_code, o.customer_name].filter(Boolean).join(" — "))}</dd></div><div><dt>Hạng mục</dt><dd>${esc(o.items_text || "Chưa có")}</dd></div>
         ${"total" in o ? `<div><dt>Thành tiền</dt><dd>${esc(D8.fmtMoney(o.total, o.currency))}</dd></div><div><dt>Còn nợ</dt><dd>${esc(D8.fmtMoney(o.due, o.currency))}</dd></div>` : ""}</dl>
         ${can("orders.edit") || can("billing.edit") ? `<p class="hint"><a href="#orders/${o.id}/edit">Thêm hạng mục, sửa giá ›</a></p>` : ""}`;
+      if ($("jobFee")) { if ("cust_cost" in o && D8.custCost) { $("jobFee").hidden = false; D8.custCost($("jobFee"), o); } }
     }).catch((err) => { const box = $("jobOrderBody"); if (box) box.innerHTML = `<p class="hint">${esc(err.message)}</p>`; });
     wireCase(j);
   }
@@ -660,23 +655,10 @@
     const payOk = $("payOk"), payNo = $("payNo");
     if (payOk) payOk.addEventListener("click", async () => {
       D8.busy(payOk, true);
-      try { redraw((await post("/pay/confirm", { ok: true })).job); D8.toast("Đã xác nhận thanh toán. Khách thấy ca Đã thanh toán."); }
+      try { redraw((await post("/pay/confirm", { ok: true })).job); D8.toast("Đã xác nhận thanh toán."); }
       catch (err) { D8.busy(payOk, false); D8.toast(err.message); }
     });
     if (payNo) armed(payNo, async () => { redraw((await post("/pay/confirm", { ok: false })).job); D8.toast("Đã chuyển lại Chờ thanh toán."); });
-    const pc = $("payCheck");
-    const runPayCheck = async (loud) => {
-      if (pc) D8.busy(pc, true);
-      try {
-        const out = await post("/pay/check");
-        if (current && current.id === j.id && (out.job.updated !== current.updated || out.job.pay !== current.pay || JSON.stringify(out.job.payTries) !== JSON.stringify(current.payTries))) redraw(out.job);
-        else if (pc && pc.isConnected) D8.busy(pc, false);
-        if (loud) D8.toast(out.sent ? "Khách đã trả qua cổng thanh toán, chờ bạn xác nhận." : out.paid ? "Ca đã thanh toán." : "Chưa có thanh toán mới.");
-      } catch (err) { if (pc && pc.isConnected) D8.busy(pc, false); if (loud) D8.toast(err.message); }
-    };
-    if (pc) pc.addEventListener("click", () => runPayCheck(true));
-    if (pc && j.pay === "due" && !payChecked.has(j.id)) { payChecked.add(j.id); runPayCheck(false); }
-
     const sf = $("statForm");
     if (sf) sf.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -851,7 +833,6 @@
       const row = (x) => `<li><a href="#jobs/${esc(x.id)}"><span class="t">${esc(x.order || x.id)} · ${esc(x.title)}</span><span class="i">${esc(x.ownerName || "")}</span><span class="a">${esc(D8.ago(x.updated))}</span></a></li>`;
       const pcard = (title, list, empty) => `<section class="card"><div class="dash-h"><h2 class="h-caps">${esc(title)}</h2><b>${list.length}</b></div>${list.length ? `<ul>${list.slice(0, 6).map(row).join("")}</ul>` : `<p class="none">${esc(empty)}</p>`}</section>`;
       if (can("cases.chat_read")) portal.push(pcard("Khách vừa nhắn (cổng khách)", jobs.filter((x) => needsReply(x, seen)), "Không có tin nhắn mới của khách."));
-      if (can("billing.edit") && payOnline()) portal.push(pcard("Thanh toán online chờ xác nhận", jobs.filter((x) => x.pay === "check"), "Không có khoản nào chờ xác nhận."));
       if (can("messages.view")) { const unread = messages.filter((x) => !seenMsgs.has(x.id)).length; portal.push(`<section class="card"><div class="dash-h"><h2 class="h-caps">Tin nhắn từ trang web</h2><b>${unread}</b></div><p class="none">${unread ? "Có tin nhắn mới chưa đọc." : "Không có tin nhắn mới."} <a href="#messages">Mở hộp thư</a></p></section>`); }
       const head = quick ? '<div class="dash-quick"><a class="btn btn-primary small" href="#orders/new">+ Đơn mới</a><a class="btn small" href="#orders">Tìm đơn</a></div>' : "";
       D8.ordersDash(host, portal.join(""), head).then((ok) => { host.dataset.dash = "1"; dashBusy = false; if (!ok) { dbOn = false; drawHome(); } })
@@ -1213,7 +1194,7 @@
       linkOrder = o;
       const t = D8.ogText(o, (o.previews || []).length, true);
       $("label").value = t.title; $("ogDesc").value = t.desc;
-      $("ogOrderHint").textContent = "Đơn " + o.code + " · " + o.customer_name + (o.patient ? " · " + o.patient : "");
+      $("ogOrderHint").textContent = "Đơn " + o.code + " · " + (o.customer_name || o.customer_code) + (o.patient ? " · " + o.patient : "");
     } catch (err) { $("ogOrderHint").textContent = err.message; }
   });
   /* ------------------------------------------------------------ the link panel (3D links page and order page)

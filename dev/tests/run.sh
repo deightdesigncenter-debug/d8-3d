@@ -35,6 +35,8 @@ run pay       node dev/tests/pay.test.mjs
 run contact   node dev/tests/contact.test.mjs
 run revisions node dev/tests/revisions.test.mjs
 run traits    node dev/tests/traits.test.mjs
+run notes     node dev/tests/notes.test.mjs
+run costs     node dev/tests/costs.test.mjs
 run sent      node dev/tests/sent.test.mjs
 run prices    node dev/tests/prices.test.mjs
 run traits-ui python3 dev/tests/traits_ui.py "$OUT/traits"
@@ -47,6 +49,8 @@ run orders-ui python3 dev/tests/orders_ui.py "$OUT/orders" light
 run orders-ui-dark python3 dev/tests/orders_ui.py "$OUT/orders-dark" dark
 run sent-ui   python3 dev/tests/sent_ui.py "$OUT/sent" light
 run sent-ui-dark python3 dev/tests/sent_ui.py "$OUT/sent-dark" dark
+run notes-ui  python3 dev/tests/notes_ui.py "$OUT/notes" light
+run notes-ui-dark python3 dev/tests/notes_ui.py "$OUT/notes-dark" dark
 run access    python3 dev/tests/access_ui.py "$OUT/access"
 run portal    python3 dev/tests/portal_ui.py "$OUT/portal"
 run site      python3 dev/tests/site_ui.py "$OUT/site"

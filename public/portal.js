@@ -1,4 +1,6 @@
-/* D.EIGHT customer portal: sign in with Google, send cases, follow status, approve, message, download. */
+/* D.EIGHT customer portal: sign in with Google, send cases (scans, Rx), follow every step, read D.EIGHT's notes on each case,
+   approve, message, download, and look up what each case costs. The costs are the amounts the owner typed for this customer; there
+   is no payment on this page (owner's rule 2026-12-22). */
 (() => {
   "use strict";
   const view = document.getElementById("view");
@@ -21,18 +23,8 @@
     spark: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 2.5l1.6 4.4 4.4 1.6-4.4 1.6L10 14.5l-1.6-4.4L4 8.5l4.4-1.6L10 2.5Z"/><path d="M15.5 13.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8Z"/></svg>',
     cam: '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6.5h3l1.5-2h5l1.5 2h3v9.5H3z"/><circle cx="10" cy="11" r="3"/></svg>',
     info: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 9v5M10 6v.5"/></svg>',
-    card: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="4.5" width="16" height="11" rx="2"/><path d="M2 8.5h16M5 12.5h3"/></svg>',
-    wallet: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6.5A2 2 0 0 1 5 4.5h9.5v2"/><rect x="3" y="6.5" width="14" height="9.5" rx="2"/><path d="M13 11.25h1.5"/></svg>',
     lock: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>',
   };
-  const money = (n) => "US$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  let payCfg = {};             // which payment providers are switched on (from /api/config)
-  // Back from PayPal or Stripe: /portal?pay=paypal|stripe|cancel&case=<id>
-  let payBack = null;
-  {
-    const q = new URLSearchParams(location.search), id = q.get("case") || "";
-    if (q.get("pay") && ID_RE.test(id)) { payBack = { via: q.get("pay"), id }; history.replaceState(null, "", location.pathname + "#/case/" + id); }
-  }
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
@@ -43,7 +35,7 @@
   let user = null;
   let filter = "all", query = "";
   // "View as customer" (owner's request 2026-11-25): /portal?as=<customer id> opens the portal exactly as that customer
-  // record's accounts see it, for staff who see customers and money. Read only: nothing can be sent, approved or paid.
+  // record's accounts see it, for staff who see customers and money. Read only: nothing can be sent or approved.
   const PV = (() => { const m = /[?&]as=(\d{1,9})(?:&|$)/.exec(location.search); return m ? +m[1] : 0; })();
   let pvInfo = null;
   // the customer's API paths, or the same pages through the preview
@@ -62,7 +54,7 @@
   /* ------------------------------------------------------------ chrome */
   function band(inner) { return `<section class="pt-band"><div class="wrap">${inner}</div></section>`; }
   let animKey = null; // fade new screens in once per route, not on every refresh
-  const pvBar = () => !PV ? "" : `<div class="pv-bar" role="status"><div class="wrap"><b>XEM THỬ</b><span>Bạn đang xem cổng khách đúng như khách <b>${esc(pvInfo ? pvInfo.code + " · " + pvInfo.name : "#" + PV)}</b> thấy${pvInfo ? ` (${pvInfo.accounts ? pvInfo.accounts + " tài khoản gắn" : "chưa gắn tài khoản nào"}${pvInfo.show_prices ? ", đang hiện giá" : ", không hiện giá"})` : ""}. Chỉ xem: các nút gửi, duyệt, thanh toán đã tắt. Bấm EN / VI ở đầu trang để xem bản tiếng Anh khách thấy.</span><a href="/admin#cust/${PV}">Thoát xem thử</a></div></div>`;
+  const pvBar = () => !PV ? "" : `<div class="pv-bar" role="status"><div class="wrap"><b>XEM THỬ</b><span>Bạn đang xem cổng khách đúng như khách <b>${esc(pvInfo ? pvInfo.code + " · " + pvInfo.name : "#" + PV)}</b> thấy${pvInfo ? ` (${pvInfo.accounts ? pvInfo.accounts + " tài khoản gắn" : "chưa gắn tài khoản nào"})` : ""}. Chỉ xem: các nút gửi, duyệt đã tắt. Bấm EN / VI ở đầu trang để xem bản tiếng Anh khách thấy.</span><a href="/admin#cust/${PV}">Thoát xem thử</a></div></div>`;
   function page(bandHtml, body, isLoading) {
     view.innerHTML = pvBar() + bandHtml + `<div class="pt-main"><div class="wrap">${body}</div></div>`;
     D8.markSub && D8.markSub();
@@ -90,6 +82,7 @@
     if (PV && (h === "#/new" || h === "#/profile")) return pvBlocked();
     if (h === "#/new") return renderNew();
     if (h === "#/profile") return renderProfile();
+    if (h === "#/costs") return renderCosts();
     const fm = h.match(/^#\/\?f=(all|active|review|done)$/);
     if (fm) filter = fm[1];
     if ((m = h.match(/^#\/case\/([^/]+)$/)) && ID_RE.test(m[1])) return renderCase(m[1]);
@@ -115,6 +108,7 @@
     const h = location.hash || "#/";
     if (current && h === "#/case/" + current.id) return drawCase(current);
     if (curOrder && h === "#/order/" + curOrder.id) return drawOrder(curOrder);
+    if (costs && h === "#/costs") return drawCosts(costs);
     route();
   }
 
@@ -150,42 +144,50 @@
   // and downloads the files the designer sent (owner's rule 2026-11-25). Orders from a portal case show as that case.
   let orders = [];
   const oSeen = () => store.get("d8-oseen", {});
-  const orderFresh = (o, seen) => o.files > 0 && (seen[o.id] || 0) < o.filesAt;
+  const newsAt = (o) => Math.max(o.files > 0 ? o.filesAt || 0 : 0, o.notesAt || 0); // the last files or note
+  const orderFresh = (o, seen) => (seen[o.id] || 0) < newsAt(o);
   const orderTitle = (o) => o.title || svcLabel(o.service) || T("p.o.untitled");
-  // Money, only when the customer record shows prices (owner's rule 2026-11-25): the customer's own unit prices, the
-  // surcharge, the total, what is paid and what is left; and on the list, the account balance as the staff see it.
-  const cur$ = (n, c) => (!c || c === "USD" ? money(n) : c === "VND" ? Math.round(n).toLocaleString("vi-VN") + " ₫" : Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " " + c);
-  const moneyChip = (m) => !m ? "" : m.charge !== "charge" ? `<span class="pay pay-paid">${esc(T("p.m.nocharge"))}</span>`
-    : m.due > 0 ? `<span class="pay pay-due">${esc(T("p.m.duechip").replace("{amt}", cur$(m.due, m.currency)))}</span>`
-    : m.total > 0 ? `<span class="pay pay-paid">${esc(T("p.m.settled"))}</span>` : "";
-  const chargesCard = (ch, hid) => {
-    if (!ch) return "";
-    const c = ch.currency, nm = (x) => (D8.lang === "vi" ? x.name_vi || x.name : x.name || x.name_vi);
-    const line = (k, v, cls) => `<tr class="${cls || ""}"><th scope="row" colspan="3">${k}</th><td class="num">${esc(v)}</td></tr>`;
-    const foot = ch.charge !== "charge" ? "" : [
-      ch.adj_pct || ch.adj_amount ? line(esc(T("p.m.subtotal")), cur$(ch.subtotal, c)) : "",
-      ch.adj_pct ? line(esc(T("p.m.surcharge").replace("{p}", ch.adj_pct)), cur$(ch.adj_pct_amount, c)) : "",
-      ch.adj_amount ? line(esc(T("p.m.adjust")), cur$(ch.adj_amount, c)) : "",
-      line(esc(T("p.m.total")), cur$(ch.total, c), "tot"),
-      line(esc(T("p.m.paid")), cur$(ch.paid, c)),
-      line(esc(T("p.m.due")), cur$(ch.due, c), ch.due > 0 ? "due" : "")].join("");
-    return `<section class="card pt-charges" aria-labelledby="${hid}"><div class="card-head-row"><h2 class="h-caps" id="${hid}">${esc(T("p.m.h"))}</h2>${moneyChip(ch)}</div>
-      ${ch.items.length ? `<div class="pt-chtbl"><table><thead><tr><th scope="col">${esc(T("p.m.service"))}</th><th scope="col" class="num">${esc(T("p.m.qty"))}</th><th scope="col" class="num">${esc(T("p.m.unit"))}</th><th scope="col" class="num">${esc(T("p.m.amount"))}</th></tr></thead>
-        <tbody>${ch.items.map((x) => `<tr><td>${esc(nm(x))}${x.teeth ? `<small>${esc(T("p.dt.teeth"))}: ${esc(x.teeth)}</small>` : ""}</td><td class="num">${esc(String(x.qty))}</td><td class="num">${esc(cur$(x.price, c))}</td><td class="num">${esc(cur$(x.amount, c))}</td></tr>`).join("")}</tbody>
-        ${foot ? `<tfoot>${foot}</tfoot>` : ""}</table></div>` : ""}
-      ${ch.charge === "free" ? `<p class="sub">${esc(T("p.m.free"))}</p>` : ch.charge === "warranty" ? `<p class="sub">${esc(T("p.m.warranty"))}</p>` : ""}
-      ${ch.charge === "charge" && ch.due > 0 && !ch.nolink ? `<p class="sub pt-paylink"><a href="${esc(D8.waLink(T("p.o.paywa").replace("{c}", ch.code || "")))}" target="_blank" rel="noopener">${esc(T("p.o.payask"))}</a></p>` : ""}
-    </section>`;
+  // D.EIGHT's notes on a case or an order (owner's request 2026-12-22): what the customer should know, or has to answer.
+  // Always shown, newest first, open questions on top; signed D.EIGHT. en / vi: the copy in the language of the page.
+  const noteText = (n) => (D8.lang === "vi" ? n.vi : n.en) || n.vi;
+  const openAsk = (n) => n.kind === "ask" && !n.done;
+  const notesCard = (list, reply) => {
+    const ns = [...(list || [])].sort((a, b) => openAsk(b) - openAsk(a) || b.id - a.id), n = ns.filter(openAsk).length;
+    return `<section class="card pt-notes${n ? " has-ask" : ""}" aria-labelledby="ntH" id="caseNotes"><div class="card-head-row"><h2 class="h-caps" id="ntH">${esc(T("p.nt.h"))}</h2></div>
+      ${ns.length ? `<ul>${ns.map((x) => `<li class="${openAsk(x) ? "ask" : ""}"><p class="top"><b>D.EIGHT</b><span>${esc(D8.fmtDate(x.at, true))}</span>${x.kind === "ask" ? `<span class="tag${x.done ? " ok" : ""}">${esc(T(x.done ? "p.nt.done" : "p.nt.ask"))}</span>` : ""}</p>
+        <p class="tx">${esc(noteText(x))}</p></li>`).join("")}</ul>${n ? `<div class="reply">${reply}</div>` : ""}` : `<p class="sub">${esc(T("p.nt.none"))}</p>`}</section>`;
   };
-  const balanceCard = (bal) => {
-    const list = (bal || []).filter((b) => b.billed || b.paid || b.credit);
-    if (!list.length) return "";
-    return `<section class="card pt-balance" aria-labelledby="balH"><h2 class="h-caps" id="balH">${esc(T("p.b.h"))}</h2>
-      ${list.map((b) => `<dl class="pt-balrow"><div><dt>${esc(T("p.b.billed"))}</dt><dd>${esc(cur$(b.billed, b.currency))}</dd></div><div><dt>${esc(T("p.b.paid"))}</dt><dd>${esc(cur$(b.paid, b.currency))}</dd></div>
-        <div class="${b.due > 0 ? "due" : ""}"><dt>${esc(T("p.b.due"))}</dt><dd>${esc(cur$(b.due, b.currency))}</dd></div>${b.credit ? `<div><dt>${esc(T("p.b.credit"))}</dt><dd>${esc(cur$(b.credit, b.currency))}</dd></div>` : ""}</dl>`).join("")}
-      <p class="hint">${esc(T("p.b.note"))}</p></section>`;
+  const askChip = (x) => (x.asks ? `<span class="pt-ask">${esc(T("p.nt.ask"))}</span>` : "");
+  // what a case costs, as typed by the owner; nothing shows until it is filled in. All cases together: #/costs
+  const amt = (n, c) => (c === "VND" ? Math.round(n).toLocaleString("vi-VN") + " ₫" : (c === "USD" || !c ? "US$" : c + " ") + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const figures = (c, total) => `<dl class="pt-fig"><div><dt>${esc(T(total ? "p.k.total" : "p.k.cost"))}</dt><dd>${esc(amt(c.fee, c.currency))}</dd></div><div><dt>${esc(T("p.k.paid"))}</dt><dd>${esc(amt(c.paid, c.currency))}</dd></div><div class="${c.due > 0 ? "due" : ""}"><dt>${esc(T("p.k.due"))}</dt><dd>${esc(amt(c.due, c.currency))}</dd></div></dl>`;
+  const costCard = (c) => (!c ? "" : `<section class="card pt-cost" aria-labelledby="ksH"><h2 class="h-caps" id="ksH">${esc(T("p.k.h"))}</h2>${figures(c)}${c.note ? `<p class="hint">${esc(c.note)}</p>` : ""}<p class="hint"><a href="#/costs">${esc(T("p.k.all"))}</a></p></section>`);
+  const costsBand = (sums) => (!(sums || []).length ? "" : `<section class="card pt-cost pt-costs" aria-labelledby="ksH"><div class="card-head-row"><h2 class="h-caps" id="ksH">${esc(T("p.k.sum"))}</h2><a class="btn small" href="#/costs">${esc(T("p.k.open"))}</a></div>${sums.map((c) => figures(c, true)).join("")}</section>`);
+  async function renderCosts() {
+    current = null; curOrder = null; loading();
+    let d;
+    try { d = await D8.api(ap("/api/my/orders/costs")); }
+    catch (err) { if (err.status === 401) { user = null; return renderSignIn(); } return failed(err.message); }
+    if ((location.hash || "#/") === "#/costs") { costs = d; drawCosts(d); }
+  }
+  function drawCosts(d) {
+    const list = d.items || [], sums = d.sums || [], cell = (l, v, c) => `<td data-l="${esc(l)}" class="${c || ""}">${v}</td>`;
+    page(band(`<div><a class="pt-back" href="#/">${ICON.back}${esc(T("p.back"))}</a><h1>${esc(T("p.k.sum"))}</h1><p class="muted" style="margin:8px 0 0;color:var(--on-brand-2)">${esc(T("p.k.sub"))}</p></div>`), !list.length
+      ? `<div class="pt-empty"><h2 class="h-caps">${esc(T("p.k.none"))}</h2><p>${esc(T("p.k.nonep"))}</p></div>`
+      : `<section class="card pt-costtbl"><table><thead><tr><th scope="col">${esc(T("p.k.order"))}</th><th scope="col">${esc(T("p.k.case"))}</th><th scope="col">${esc(T("p.o.received"))}</th><th scope="col">${esc(T("p.k.status"))}</th><th scope="col" class="num">${esc(T("p.k.cost"))}</th><th scope="col" class="num">${esc(T("p.k.paid"))}</th><th scope="col" class="num">${esc(T("p.k.due"))}</th></tr></thead>
+        <tbody>${list.map((x) => `<tr>${cell(T("p.k.order"), `<a href="${x.case ? "#/case/" + esc(x.case) : "#/order/" + esc(String(x.id))}">${esc(x.code)}</a>`)}${cell(T("p.k.case"), `<span>${esc(orderTitle(x))}${x.note ? `<small>${esc(x.note)}</small>` : ""}</span>`)}${cell(T("p.o.received"), esc(D8.fmtDate(x.received)))}${cell(T("p.k.status"), stChip(x.status))}${cell(T("p.k.cost"), esc(amt(x.fee, x.currency)), "num")}${cell(T("p.k.paid"), esc(amt(x.paid, x.currency)), "num")}${cell(T("p.k.due"), esc(amt(x.due, x.currency)), "num" + (x.due > 0 ? " due" : ""))}</tr>`).join("")}</tbody>
+        <tfoot>${sums.map((c) => `<tr><th scope="row" colspan="4">${esc(T("p.k.tot").replace("{n}", c.n))}</th>${cell(T("p.k.cost"), esc(amt(c.fee, c.currency)), "num")}${cell(T("p.k.paid"), esc(amt(c.paid, c.currency)), "num")}${cell(T("p.k.due"), esc(amt(c.due, c.currency)), "num" + (c.due > 0 ? " due" : ""))}</tr>`).join("")}</tfoot></table></section>
+        <p class="hint">${esc(T("p.k.how"))} <a href="${esc(D8.waLink(T("p.k.wamsg")))}" target="_blank" rel="noopener">WhatsApp · Danny Do</a></p>`);
+  }
+  let costs = null, costSum = [];
+  // when each step was reached, under its name
+  const stepsHtml = (st, times, dayOnly) => { // dayOnly: an order typed in by the team has a day of receipt, no hour
+    const idx = st === "needs_info" ? 0 : STEPS.indexOf(st);
+    return STEPS.map((s, i) => {
+      const cls = st === "cancelled" ? "" : i < idx || (i === idx && s === "delivered") ? "done" : i === idx ? "cur" : "", at = cls && times[s];
+      return `<li class="${cls}"><span class="dot">${cls === "done" ? ICON.check.replace('width="16" height="16"', 'width="12" height="12"') : ""}</span><span class="lbl">${esc(D8.statusLabel(s))}${at ? `<small>${esc(D8.fmtDate(at, !(dayOnly && s === "received")))}</small>` : ""}</span></li>`;
+    }).join("");
   };
-  let balance = null;
   // the bell: orders with files the customer has not opened yet (its own source, so the order page can clear it)
   const bellOrders = (os) => D8.notify.set("orders", [{ key: "files", n: orders.filter((o) => orderFresh(o, os)).length, text: T("nt.files"), href: "#/?f=all" }]);
   async function renderList() {
@@ -194,7 +196,7 @@
     let items;
     try {
       const [a, b] = await Promise.all([D8.api(ap("/api/my/jobs")), D8.api(ap("/api/my/orders")).catch(() => ({ items: [] }))]);
-      items = a.items || []; orders = b.items || []; balance = b.balance || null;
+      items = a.items || []; orders = b.items || []; costSum = b.costs || [];
     }
     catch (err) { if (err.status === 401) { user = null; return renderSignIn(); } return failed(err.message); }
     caseCount = items.length;
@@ -219,28 +221,28 @@
     const matchOrder = (o) => inFilter(o) && (!query || [o.code, o.title, o.ref, o.patient].join(" ").toLowerCase().includes(query.toLowerCase()));
     const shown = items.filter(match), shownOrders = orders.filter(matchOrder);
     // what needs the customer (the bell, and a red dot on the case)
-    const needs = (x) => x.status === "review" || x.status === "needs_info" || x.pay === "due" || (x.lastBy === "admin" && (seen[x.id] || 0) < x.updated);
+    const needs = (x) => x.status === "review" || x.status === "needs_info" || x.asks > 0 || (x.lastBy === "admin" && (seen[x.id] || 0) < x.updated);
     const nCount = (f) => items.filter(f).length;
     D8.notify.set("cases", [
       { key: "review", n: nCount((x) => x.status === "review"), text: T("nt.review"), href: "#/?f=review" },
       { key: "info", n: nCount((x) => x.status === "needs_info"), text: T("nt.info"), href: "#/?f=active" },
-      { key: "due", n: nCount((x) => x.pay === "due"), text: T("nt.due"), href: "#/?f=all" },
+      { key: "ask", n: both.filter((x) => x.asks > 0).length, text: T("nt.ask"), href: "#/?f=all" },
       { key: "reply", n: nCount((x) => x.lastBy === "admin" && (seen[x.id] || 0) < x.updated), text: T("nt.reply"), href: "#/?f=all" },
     ]);
     bellOrders(os);
     const orderRow = (o) => {
       const fresh = orderFresh(o, os);
-      return `<a class="pt-row pt-orow${fresh ? " need" : ""}" href="#/order/${esc(String(o.id))}">
-        <div>${fresh ? '<span class="attn-dot" aria-hidden="true"></span>' : ""}<span class="id">${esc(o.code)}</span><span class="ttl">${esc(orderTitle(o))}</span></div>
+      return `<a class="pt-row pt-orow${fresh || o.asks ? " need" : ""}" href="#/order/${esc(String(o.id))}">
+        <div>${fresh || o.asks ? '<span class="attn-dot" aria-hidden="true"></span>' : ""}<span class="id">${esc(o.code)}</span><span class="ttl">${esc(orderTitle(o))}</span></div>
         <span class="meta">${esc(T("p.o.recv").replace("{d}", D8.fmtDate(o.received)))} · ${esc(o.files ? T("p.o.nfiles").replace("{n}", o.files) : T("p.o.nofiles"))}</span>
-        <span class="right">${stChip(o.status)}${o.files ? `<span class="pt-fchip">${ICON.dl}${esc(T("p.o.ready"))}</span>` : ""}${moneyChip(o.money)}${fresh ? `<span class="new">${esc(T("p.o.newfiles"))}</span>` : ""}</span></a>`;
+        <span class="right">${stChip(o.status)}${o.files ? `<span class="pt-fchip">${ICON.dl}${esc(T("p.o.ready"))}</span>` : ""}${askChip(o)}${fresh ? `<span class="new">${esc(T(o.files && o.filesAt >= (o.notesAt || 0) ? "p.o.newfiles" : "p.newreply"))}</span>` : ""}</span></a>`;
     };
     const caseRow = (x) => {
       const fresh = x.lastBy === "admin" && (seen[x.id] || 0) < x.updated;
       return `<a class="pt-row${needs(x) ? " need" : ""}" href="#/case/${esc(x.id)}">
         <div>${needs(x) ? '<span class="attn-dot" aria-hidden="true"></span>' : ""}<span class="id">${esc(x.order || x.id)}</span><span class="ttl">${esc(x.title)}</span></div>
         <span class="meta">${esc(T("p.sent").replace("{d}", D8.fmtDate(x.created)))} · ${esc(T("p.updated").replace("{t}", D8.ago(x.updated)))}</span>
-        <span class="right">${stChip(x.status)}${x.trial ? `<span class="badge-trial">${esc(T("bill.trial"))}</span>` : ""}${x.status === "delivered" && x.pay !== "due" && x.pay !== "check" ? (x.pay === "paid" ? `<span class="pay pay-paid">${esc(T("bill.paid"))}</span>` : x.trial ? "" : `<span class="pay pay-due">${esc(T("bill.unpaid"))}</span>`) : ""}${x.pay === "due" ? `<span class="pay pay-due">${esc(T("bill.due"))}</span>` : x.pay === "check" ? `<span class="pay pay-check">${esc(T("bill.check"))}</span>` : ""}${fresh ? `<span class="new">${esc(T("p.newreply"))}</span>` : ""}</span></a>`;
+        <span class="right">${stChip(x.status)}${x.trial ? `<span class="badge-trial">${esc(T("bill.trial"))}</span>` : ""}${askChip(x)}${fresh ? `<span class="new">${esc(T("p.newreply"))}</span>` : ""}</span></a>`;
     };
     // cases and orders together, newest first (without orders the list stays exactly as the server sent it)
     const rows = shownOrders.length
@@ -253,7 +255,7 @@
     page(band(`<div><span class="eyebrow">${esc(T("p.eyebrow"))}</span><h1>${esc(T("p.list.h"))}</h1><p class="serif">${esc(T("p.list.hi").replace("{name}", first))}</p></div>
       ${PV ? "" : `<a class="btn btn-cream" href="#/new">${ICON.plus}${esc(T("p.new"))}</a>`}`), `
       ${both.length < 2 ? trialBanner() : ""}
-      ${balanceCard(balance)}
+      ${costsBand(costSum)}
       ${both.length ? `<div class="pt-tools"><div class="pt-filters" role="group" aria-label="Filter">${["all", "active", "review", "done"].map((f) =>
         `<button type="button" data-f="${f}" aria-pressed="${filter === f}">${esc(T("p.f." + f))}<b>${counts[f]}</b></button>`).join("")}</div>
         <input class="input pt-search" type="search" id="q" value="${esc(query)}" placeholder="${esc(T("p.search"))}" aria-label="${esc(T("p.search"))}"></div>` : ""}
@@ -270,30 +272,14 @@
   async function renderCase(id) {
     stopPoll(); curOrder = null;
     if (!current || current.id !== id) { current = null; loading("case"); }
-    try { [current] = await Promise.all([D8.api(ap("/api/jobs/" + id)).then((r) => r.job), D8.config().then((c) => { payCfg = (c && c.pay) || {}; })]); }
+    try { current = (await D8.api(ap("/api/jobs/" + id))).job; }
     catch (err) {
       if (err.status === 401) { user = null; return renderSignIn(); }
       return failed(err.status === 404 ? T("p.err.nf") : err.message);
     }
     drawCase(current);
-    if (PV) return; // a preview reads only: no live poll, no payment check
+    if (PV) return; // a preview reads only: no live poll
     startLive(id);
-    if (payBack && payBack.id === id) {
-      const pb = payBack; payBack = null;
-      if (pb.via === "cancel") D8.toast(T("pay.cancel"));
-      else checkPay(true);
-    } else if (current.pay === "due" && current.payOpen) checkPay(false);
-  }
-  // Ask the server to check with PayPal / Stripe (the server never trusts the return URL alone).
-  async function checkPay(loud) {
-    const id = current && current.id;
-    if (!id) return;
-    try {
-      const out = await D8.api(`/api/jobs/${id}/pay/check`, { method: "POST" });
-      if (!current || current.id !== id) return;
-      if (out.job.updated !== current.updated || out.job.pay !== current.pay || out.job.payHeld !== current.payHeld) { current = out.job; drawCase(current); }
-      if (loud) D8.toast(T(out.paid ? "pay.ok" : out.sent ? "pay.sent" : out.job.payHeld ? "pay.held" : "pay.wait"));
-    } catch (err) { if (loud) D8.toast(err.message); }
   }
   // every 2.5 s: is the designer / customer typing, and has the case changed? The page is redrawn only when it can be
   // without losing what the customer is writing or picking.
@@ -319,11 +305,9 @@
     const oldBox = document.getElementById("composer"), oldTh = document.getElementById("thread");
     const draft = oldBox ? oldBox.value : "", hadFocus = !!oldBox && document.activeElement === oldBox;
     const atBottom = !oldTh || oldTh.scrollHeight - oldTh.scrollTop - oldTh.clientHeight < 80;
-    const idx = st === "needs_info" ? 0 : STEPS.indexOf(st);
-    const steps = STEPS.map((s, i) => {
-      const cls = st === "cancelled" ? "" : i < idx || (i === idx && s === "delivered") ? "done" : i === idx ? "cur" : "";
-      return `<li class="${cls}"><span class="dot">${cls === "done" ? ICON.check.replace('width="16" height="16"', 'width="12" height="12"') : ""}</span><span class="lbl">${esc(D8.statusLabel(s))}</span></li>`;
-    }).join("");
+    const times = { received: j.created };
+    for (const m of j.thread || []) if (m.by === "system" && /^status:/.test(m.text)) times[m.text.slice(7)] = m.at;
+    const steps = stepsHtml(st, times);
     const alerts = [];
     if (st === "needs_info") alerts.push(`<div class="pt-alert warn">${ICON.warn}<div>${esc(T("p.c.needs"))}</div></div>`);
     if (st === "cancelled") alerts.push(`<div class="pt-alert mute">${ICON.info}<div>${esc(T("p.c.cancelled"))}</div></div>`);
@@ -355,7 +339,7 @@
         <a class="iconbtn" href="/api/jobs/${esc(j.id)}/files/${esc(f.fid)}" download="${esc(f.name)}" aria-label="${esc(T("p.fl.dl"))} ${esc(f.name)}" title="${esc(T("p.fl.dl"))}">${ICON.dl}</a>
         ${canDel ? `<button class="iconbtn del" type="button" data-del="${esc(f.fid)}" aria-label="${esc(T("p.fl.del"))} ${esc(f.name)}" title="${esc(T("p.fl.del"))}">${ICON.trash}</button>` : ""}</li>`;
     };
-    // final files the designer sent from the team's order (owner's rule 2026-11-25); with "pay first" they wait for payment
+    // final files the designer sent from the team's order (owner's rule 2026-11-25); with "pay first" they wait until D.EIGHT releases them
     const sent = j.sent || [], sentLocked = !!j.sentLocked;
     const sentRow = (f) => {
       const ext = (f.name.split(".").pop() || "").slice(0, 4);
@@ -378,42 +362,14 @@
       ["p.dt.rev", rv.open ? T("p.dt.revopen") : T("p.dt.revv").replace("{u}", rv.used).replace("{n}", rv.free)],
     ].filter((r) => r[1]).map(([k, v]) => [T(k), v]).concat(D8.rxRows(j.rx))
       .map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("");
-    // Customers never see a price list; the case price only as the amount they are asked to pay, or in the charges card
-    // when their customer record shows prices (owner's rule 2026-11-25).
-    const paidLine = j.pay === "paid" && j.paid ? T("pay.paidline").replace("{amt}", money(j.paid.amount)).replace("{via}", D8.t("pay.via." + j.paid.via, j.paid.via)).replace("{d}", D8.fmtDate(j.paid.at)) : "";
-    const bill = j.trial || ["due", "check", "paid"].includes(j.pay)
-      ? `<div><dt>${esc(T("bill.pay"))}</dt><dd>${j.trial && !["due", "check", "paid"].includes(j.pay) ? `<span class="badge-trial">${esc(T("bill.trial"))}</span>` : ""}${
-          j.pay === "due" || j.pay === "check" ? `<span class="pay pay-${j.pay}">${esc(T("bill." + j.pay))}</span>${typeof j.amount === "number" ? " " + esc(money(j.amount)) : ""}` : ""}${
-          j.pay === "paid" ? `<span class="pay pay-paid">${esc(T("bill.paid"))}</span>${paidLine ? `<small class="paid-line">${esc(paidLine)}</small>` : ""}` : ""}</dd></div>` : "";
-    let payBox = "";
-    if (j.pay === "due") {
-      const btns = [];
-      if (payCfg.paypal) btns.push(`<button class="btn btn-primary cta-shine" type="button" data-pay="paypal"${off}>${ICON.wallet}${esc(T("pay.pp"))}</button>`);
-      if (payCfg.stripe) btns.push(`<button class="btn${payCfg.paypal ? "" : " btn-primary cta-shine"}" type="button" data-pay="stripe"${off}>${ICON.card}${esc(T("pay.card"))}</button>`);
-      const amt = typeof j.amount === "number" && j.amount > 0;
-      payBox = `<section class="pay-card" aria-labelledby="payH">
-        <div class="pay-amt"><span class="eyebrow" id="payH">${esc(T("pay.due.h"))}</span><b>${esc(amt ? money(j.amount) : T("pay.tbd"))}</b><small>${esc(T("pay.for").replace("{id}", j.id))}</small></div>
-        <div class="pay-act">${amt && btns.length
-          ? `<div class="btns">${btns.join("")}</div><p class="hint">${ICON.lock}<span>${esc(T("pay.safe"))}</span></p>`
-          : `<p class="hint">${esc(T("pay.none"))} <a href="${esc(D8.waLink(T("pay.wamsg").replace("{id}", j.id)))}" target="_blank" rel="noopener">WhatsApp · Danny Do</a></p>`}
-          ${j.payHeld ? `<p class="hint">${esc(T("pay.held"))}</p>` : ""}
-          ${amt && !PV ? `<details class="pay-other"><summary>${esc(T("pay.other"))}</summary>
-            <form id="claimForm"><label class="field-label" for="claimNote">${esc(T("pay.other.l"))}</label>
-              <input class="input" id="claimNote" maxlength="300" placeholder="${esc(T("pay.other.ph"))}">
-              <button class="btn small" type="submit" id="claimBtn">${esc(T("pay.other.b"))}</button></form></details>` : ""}</div></section>`;
-    } else if (j.pay === "check") {
-      payBox = `<section class="pay-card pay-card-check" aria-labelledby="payH">
-        <div class="pay-amt"><span class="eyebrow" id="payH">${esc(T("pay.check.h"))}</span><b>${esc(typeof j.amount === "number" ? money(j.amount) : "")}</b><small>${esc(T("pay.for").replace("{id}", j.id))}</small></div>
-        <div class="pay-act"><p class="hint">${esc(T("pay.check.p"))}</p></div></section>`;
-    }
-
     page(band(`<div><a class="pt-back" href="#/">${ICON.back}${esc(T("p.back"))}</a>
         <h1>${esc(j.title)}</h1><p class="muted" style="margin:8px 0 0;color:var(--on-brand-2)">${esc(j.order ? T("p.order").replace("{c}", j.order) : j.id)} · ${esc(T("p.c.sent").replace("{d}", D8.fmtDate(j.created)))}</p></div>
         <div>${stChip(st)}</div>`), `
       <ol class="pt-steps" aria-label="Progress">${steps}</ol>
-      ${alerts.join("")}${payBox}
+      ${alerts.join("")}
       <div class="pt-grid">
         <div>
+          ${notesCard(j.updates, `<button class="btn btn-primary small" type="button" id="noteReply"${off}>${esc(T("p.nt.reply"))}</button>`)}
           <section class="card" aria-labelledby="pvH">
             <h2 class="h-caps" id="pvH">${esc(T("p.pv.h"))}</h2>
             ${previews ? "" : `<p class="sub">${esc(T("p.pv.none"))}</p>`}
@@ -433,7 +389,6 @@
               <div style="margin-top:12px" id="addBtnWrap" hidden><button class="btn btn-primary small" type="button" id="addBtn"></button></div></div>`
               : `<p class="hint">${esc(T("p.fl.closed"))}</p>`}
           </section>
-          ${chargesCard(j.charges && { ...j.charges, code: j.order || j.id }, "chH")}
           ${D8.chatBub.html(T("p.ms.h"))}
           <section class="card chat-panel" aria-labelledby="chatH" id="chatPanel">
             ${D8.chatBub.head(T("p.ms.h"), T("chat.close"))}
@@ -452,10 +407,11 @@
         <aside>
           <section class="card" aria-labelledby="dtH">
             <h2 class="h-caps" id="dtH" style="margin-bottom:16px">${esc(T("p.dt.h"))}</h2>
-            <dl class="dl">${det}${bill}</dl>
+            <dl class="dl">${det}</dl>
             ${j.notes ? `<p class="grp" style="margin-top:20px">${esc(T("p.dt.notes"))}</p><p class="notes">${esc(j.notes)}</p>` : ""}
             ${(j.links || []).length ? `<p class="grp" style="margin-top:20px">${esc(T("p.dt.links"))}</p><div class="links">${j.links.map((l) => `<a href="${esc(l)}" target="_blank" rel="noopener noreferrer">${esc(l)}</a>`).join("")}</div>` : ""}
           </section>
+          ${costCard(j.cost)}
         </aside>
       </div>`);
 
@@ -497,28 +453,11 @@
       } catch (err) { D8.toast(err.message); }
       zip.disabled = false; zip.innerHTML = ICON.dl + esc(T("zip.btn"));
     });
-    if (PV) return; // a preview: downloads only (no payment, approval, file change, message or typing signal)
-    // pay: the server creates the PayPal order / Stripe Checkout session and we go there
-    view.querySelectorAll("[data-pay]").forEach((b) => b.addEventListener("click", async () => {
-      const all = view.querySelectorAll("[data-pay]");
-      all.forEach((x) => { x.disabled = true; });
-      D8.busy(b, true);
-      try {
-        const out = await D8.api(`/api/jobs/${j.id}/pay`, { method: "POST", body: { via: b.dataset.pay } });
-        if (out.url) { location.href = out.url; return; }
-        if (out.job) { current = out.job; drawCase(current); D8.toast(T(out.paid ? "pay.ok" : "pay.sent")); }
-      } catch (err) { D8.busy(b, false); all.forEach((x) => { x.disabled = false; }); D8.toast(err.message); }
-    }));
-    // paid another way (bank transfer, Payoneer): tell D.EIGHT, who confirms when the money arrives
-    const cf = document.getElementById("claimForm");
-    if (cf) cf.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const note = document.getElementById("claimNote").value.trim();
-      if (note.length < 3) return document.getElementById("claimNote").focus();
-      const b = document.getElementById("claimBtn"); D8.busy(b, true);
-      try { current = (await D8.api(`/api/jobs/${j.id}/pay/claim`, { method: "POST", body: { note } })).job; drawCase(current); D8.toast(T("pay.sent")); }
-      catch (err) { D8.busy(b, false); D8.toast(err.message); }
-    });
+    if (PV) return; // a preview: downloads only (no approval, file change, message or typing signal)
+    // answer a note, or ask for changes: opens the chat of this case (a corner bubble until then) at its message box
+    const writeTo = (ph) => { D8.chatBub.setOpen(j, "client", true); const c = document.getElementById("composer"); c.placeholder = T(ph); setTimeout(() => c.focus(), 250); };
+    const nr = document.getElementById("noteReply");
+    if (nr) nr.addEventListener("click", () => writeTo("p.nt.replyph"));
     // approve (two-step, no browser dialog)
     const ap = document.getElementById("approve");
     if (ap) {
@@ -529,12 +468,7 @@
         try { current = (await D8.api(`/api/jobs/${j.id}/approve`, { method: "POST" })).job; D8.toast(T("p.ap.done")); drawCase(current); }
         catch (err) { D8.busy(ap, false); D8.toast(err.message); }
       });
-      document.getElementById("askChanges").addEventListener("click", () => {
-        const c = document.getElementById("composer");
-        c.placeholder = T("p.ms.phc");
-        c.scrollIntoView({ behavior: "smooth", block: "center" });
-        setTimeout(() => c.focus(), 300);
-      });
+      document.getElementById("askChanges").addEventListener("click", () => writeTo("p.ms.phc"));
     }
     // delete own files (two-step)
     view.querySelectorAll("[data-del]").forEach((b) => {
@@ -590,8 +524,8 @@
   }
 
   /* ------------------------------------------------------------ order (entered by the team) */
-  // The final files the designer sent, the status and the details. No chat, no designer, no price; with "pay first" on the
-  // customer record the files download once the order is paid (the names and pictures still show).
+  // The final files the designer sent, the status and the details. No chat, no designer; the cost only as the owner typed it; with "pay first" on the
+  // customer record the files download once D.EIGHT releases them (the names and pictures still show).
   let curOrder = null, v3dP = null;
   const loadViewer = () => v3dP || (v3dP = D8.view3d ? Promise.resolve(D8.view3d) : new Promise((res, rej) => {
     const s = document.createElement("script"); s.src = "/viewer3d.js?v=2026-11-25.1"; s.async = true;
@@ -614,18 +548,14 @@
     drawOrder(curOrder);
   }
   function drawOrder(o) {
-    const s = oSeen(); s[o.id] = o.filesAt || 0; const ks = Object.keys(s); if (ks.length > 300) delete s[ks[0]]; store.set("d8-oseen", s);
+    const s = oSeen(); s[o.id] = Math.max(o.filesAt || 0, ...(o.updates || []).map((n) => n.updated)); const ks = Object.keys(s); if (ks.length > 300) delete s[ks[0]]; store.set("d8-oseen", s);
     if (orders.length) bellOrders(s);
     const st = o.status, base = ap(`/api/my/orders/${o.id}`) + "/files/";
-    const idx = st === "needs_info" ? 0 : STEPS.indexOf(st);
-    const steps = STEPS.map((k, i) => {
-      const cls = st === "cancelled" ? "" : i < idx || (i === idx && k === "delivered") ? "done" : i === idx ? "cur" : "";
-      return `<li class="${cls}"><span class="dot">${cls === "done" ? ICON.check.replace('width="16" height="16"', 'width="12" height="12"') : ""}</span><span class="lbl">${esc(D8.statusLabel(k))}</span></li>`;
-    }).join("");
+    const steps = stepsHtml(st, o.times || {}, true);
     const files = o.files || [], locked = !!o.locked, n3d = files.filter((f) => is3dName(f.name)).length;
     const alerts = [];
-    if (locked) alerts.push(`<div class="pt-alert info">${ICON.lock.replace('width="14" height="14"', 'width="20" height="20"')}<div>${esc(T("p.o.locked"))}${typeof o.due === "number" && o.due > 0 ? ` <b>${esc(T("p.o.due").replace("{amt}", cur$(o.due, o.currency)))}</b>` : ""}
-      <br><a href="${esc(D8.waLink(T("p.o.paywa").replace("{c}", o.code)))}" target="_blank" rel="noopener">${esc(T("p.o.payask"))}</a></div></div>`);
+    if (locked) alerts.push(`<div class="pt-alert info">${ICON.lock.replace('width="14" height="14"', 'width="20" height="20"')}<div>${esc(T("p.o.locked"))}
+      <br><a href="${esc(D8.waLink(T("p.o.wamsg").replace("{c}", o.code)))}" target="_blank" rel="noopener">${esc(T("p.o.lockask"))}</a></div></div>`);
     else if (files.length) alerts.push(`<div class="pt-alert ok">${ICON.check}<div>${esc(T("p.o.ready.p"))}</div></div>`);
     if (st === "needs_info") alerts.push(`<div class="pt-alert warn">${ICON.warn}<div>${esc(T("p.o.hold"))}</div></div>`);
     const row = (f) => {
@@ -645,16 +575,17 @@
       ${alerts.join("")}
       <div class="pt-grid">
         <div>
+          ${notesCard(o.updates, `<a class="btn btn-primary small" href="${esc(orderWa(T("p.nt.wamsg").replace("{c}", o.code)))}" target="_blank" rel="noopener">${esc(T("p.nt.replywa"))}</a>`)}
           <section class="card" aria-labelledby="ofH" id="oFiles">
             <div class="card-head-row"><h2 class="h-caps" id="ofH">${esc(T("p.fl.out"))}</h2>
               ${files.length > 1 && !locked ? `<button class="btn small" type="button" id="oZip">${ICON.dl}${esc(T("zip.btn"))}</button>` : ""}</div>
             ${files.length ? `<ul class="files">${files.map(row).join("")}</ul>` : `<p class="sub">${esc(T("p.o.nofiles.p"))}</p>`}
             ${n3d && !locked ? `<div class="po-3d"><button class="btn small" type="button" id="o3dBtn" aria-expanded="false">${ICON.cube.replace('width="22" height="22"', 'width="16" height="16"')}${esc(T(n3d > 1 ? "p.o.v3dn" : "p.o.v3d").replace("{n}", Math.min(n3d, 4)))}</button><div id="o3dHost" hidden></div></div>` : ""}
           </section>
-          ${chargesCard(o.charges && { ...o.charges, code: o.code, nolink: locked }, "ocH")}
         </div>
         <aside>
           <section class="card" aria-labelledby="odH"><h2 class="h-caps" id="odH" style="margin-bottom:16px">${esc(T("p.o.dt"))}</h2><dl class="dl">${det}</dl></section>
+          ${costCard(o.cost)}
           <section class="card"><h2 class="h-caps">${esc(T("p.o.ask.h"))}</h2><p class="sub" style="margin:10px 0 14px">${esc(T("p.o.ask.p"))}</p>
             <a class="btn small" id="oAskWa" href="${esc(orderWa(T("p.o.wamsg").replace("{c}", o.code)))}" target="_blank" rel="noopener">${D8.ICON_CHAT.replace("<svg ", '<svg width="16" height="16" ')}WhatsApp · D.EIGHT</a></section>
         </aside>

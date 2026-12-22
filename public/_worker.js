@@ -21,7 +21,7 @@ const QUOTA_BYTES = 1024 * 1024 * 1024; // KV free plan storage (1 GB)
 const ALLOWED_DAYS = [7, 14, 30];
 const DEFAULT_DAYS = 30;
 const DAY_MS = 86400000;
-const ASSET_VERSION = "2026-12-17.1"; // bump with brand.css changes
+const ASSET_VERSION = "2026-12-22.1"; // bump with brand.css changes
 const MSG_DAILY_CAP = 30;      // contact messages stored per day (protects the 1,000 KV writes/day free quota)
 const MSG_KEEP_DAYS = 180;     // contact messages are deleted automatically after this
 const MSG_ID_RE = /^[0-9]{13}[A-Za-z0-9]{6}$/;
@@ -211,12 +211,11 @@ async function handleApi(request, env, url) {
     return path === "/api/assist" ? assistChat(request, env) : assistLead(request, env);
   }
   if (path === "/api/config" && method === "GET") {
-    const pc = payConf(env), on = (await loadSettings(env)).onlinePay;
     return json({ googleClientId: conf(env).clientId, trialCases: TRIAL_CASES, trialCredit: TRIAL_CREDIT_USD, translate: !!env.AI, fileStore: activeStore(env),
       freeRevisions: (await loadSettings(env)).freeRevisions, revOpen: (await loadSettings(env)).revOpen !== false,
       proof: { cases: (await loadSettings(env)).proofCases || 0, quotes: (await loadSettings(env)).quotes || [] },
       ...(turnstileOn(env) ? { turnstile: env.TURNSTILE_SITE_KEY } : {}),
-      pay: { paypal: on && !!pc.paypal, stripe: on && !!pc.stripe }, db: !!env.DB },
+      db: !!env.DB },
       200, { "Cache-Control": "public, max-age=300" });
   }
   if (path === "/api/auth/google" && method === "POST") return googleSignIn(request, env, url);
@@ -606,87 +605,13 @@ async function listUsers(env) {
   return json({ users });
 }
 
-/* ------------------------------------------------- Payments (PayPal, Stripe) */
-// Prices are set by D.EIGHT per case and never shown to customers until the case is marked
-// "due". The customer is sent to PayPal or Stripe Checkout; when they come back (or whenever
-// the case is opened later) the server asks the provider directly and only then marks it paid.
-// Secrets: PAYPAL_CLIENT_ID + PAYPAL_CLIENT_SECRET (+ PAYPAL_ENV=live), STRIPE_SECRET_KEY.
-const PAY_TRIES_MAX = 5;
-function payConf(env) {
-  const paypal = env.PAYPAL_CLIENT_ID && env.PAYPAL_CLIENT_SECRET ? {
-    id: String(env.PAYPAL_CLIENT_ID), secret: String(env.PAYPAL_CLIENT_SECRET),
-    base: env.PAYPAL_API || (String(env.PAYPAL_ENV || "").toLowerCase() === "live" ? "https://api-m.paypal.com" : "https://api-m.sandbox.paypal.com"),
-  } : null;
-  const stripe = env.STRIPE_SECRET_KEY ? { key: String(env.STRIPE_SECRET_KEY), base: env.STRIPE_API || "https://api.stripe.com" } : null;
-  return { paypal, stripe };
-}
-// What the customer is asked to pay: the "due" amount if D.EIGHT set one, otherwise the case price.
+/* ------------------------------------------------- Money of a case (staff only) */
+// Owner's rule 2026-12-22: no payment on the website. The staff keep these amounts for their own books (order book: payments;
+// without the database: the case's own price and state). What a customer sees is the cost the owner types per order (myCost).
+// What is asked for a case: the "due" amount if D.EIGHT set one, otherwise the case price.
 function amountDue(job) {
   const a = typeof job.due === "number" ? job.due : job.price;
   return typeof a === "number" && a > 0 ? Math.round(a * 100) / 100 : 0;
-}
-function payError(message, status = 502) { const e = new Error(message); e.status = status; return e; }
-async function paypalToken(pp) {
-  const r = await fetch(pp.base + "/v1/oauth2/token", { method: "POST",
-    headers: { Authorization: "Basic " + btoa(pp.id + ":" + pp.secret), "Content-Type": "application/x-www-form-urlencoded" }, body: "grant_type=client_credentials" });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.access_token) throw payError("PayPal is not available right now. Please try again later.");
-  return d.access_token;
-}
-async function paypalCall(pp, token, method, path, body, headers) {
-  const r = await fetch(pp.base + path, { method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...(headers || {}) },
-    body: body ? JSON.stringify(body) : undefined });
-  return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
-}
-function stripeForm(obj, prefix, out = []) {
-  for (const [k, v] of Object.entries(obj)) {
-    const key = prefix ? prefix + "[" + k + "]" : k;
-    if (v && typeof v === "object") stripeForm(v, key, out);
-    else if (v !== undefined && v !== null) out.push(encodeURIComponent(key) + "=" + encodeURIComponent(String(v)));
-  }
-  return out.join("&");
-}
-async function stripeCall(st, method, path, form, idem) {
-  const headers = { Authorization: "Bearer " + st.key };
-  if (form) headers["Content-Type"] = "application/x-www-form-urlencoded";
-  if (idem) headers["Idempotency-Key"] = idem;
-  const r = await fetch(st.base + path, { method, headers, body: form ? stripeForm(form) : undefined });
-  return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
-}
-async function startPayment(env, job, via, origin, amount) {
-  const cfg = payConf(env);
-  const back = (state) => origin + "/portal?pay=" + state + "&case=" + encodeURIComponent(job.id);
-  if (via === "paypal") {
-    const pp = cfg.paypal, token = await paypalToken(pp);
-    const r = await paypalCall(pp, token, "POST", "/v2/checkout/orders", {
-      intent: "CAPTURE",
-      purchase_units: [{ reference_id: job.id, custom_id: job.id, invoice_id: job.id + "-" + Date.now().toString(36),
-        description: "D.EIGHT dental CAD design, case " + job.id, amount: { currency_code: "USD", value: amount.toFixed(2) } }],
-      payment_source: { paypal: { experience_context: { brand_name: "D.EIGHT DESIGN CENTER", user_action: "PAY_NOW", shipping_preference: "NO_SHIPPING",
-        return_url: back("paypal"), cancel_url: back("cancel") } } },
-    }, { "PayPal-Request-Id": crypto.randomUUID() });
-    const link = (r.data.links || []).find((l) => l.rel === "payer-action" || l.rel === "approve");
-    if (!r.ok || !r.data.id || !link) throw payError("PayPal could not start the payment. Please try again.");
-    return { id: r.data.id, url: link.href };
-  }
-  const r = await stripeCall(cfg.stripe, "POST", "/v1/checkout/sessions", {
-    mode: "payment", client_reference_id: job.id, customer_email: job.owner,
-    success_url: back("stripe") + "&sid={CHECKOUT_SESSION_ID}", cancel_url: back("cancel"),
-    line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: Math.round(amount * 100), product_data: { name: "D.EIGHT dental CAD design · " + job.id } } }],
-    metadata: { case: job.id }, payment_intent_data: { metadata: { case: job.id }, description: "D.EIGHT case " + job.id },
-  }, job.id + "-" + Date.now());
-  if (!r.ok || !r.data.id || !r.data.url) throw payError("Card payment could not start. Please try again.");
-  return { id: r.data.id, url: r.data.url };
-}
-// Payment reported (by PayPal / Stripe, or by the customer for a transfer): waits for D.EIGHT to confirm.
-function paySent(job, t, via, ref, amount, note) {
-  const now = Date.now();
-  if (t) t.state = "paid";
-  job.pay = "check";
-  job.paid = { via, ref: String(ref || "").slice(0, 80), amount: Math.round(amount * 100) / 100, at: now, confirmed: false };
-  if (note) job.paid.note = clip(note, 300);
-  job.updated = now;
-  job.thread.push({ by: "system", name: "", text: "pay:sent:" + via, at: now });
 }
 // D.EIGHT has the money: confirm a reported payment, or record one received another way.
 function payConfirm(job, by, amount) {
@@ -703,47 +628,6 @@ function payReject(job) {
   delete job.paid;
   job.pay = "due"; job.updated = now;
   job.thread.push({ by: "system", name: "", text: "pay:rejected", at: now });
-}
-// Ask the providers about every recent attempt. Mutates the job; returns true if anything changed.
-async function syncPayment(env, job) {
-  const tries = job.payTries || [];
-  if (job.pay !== "due" || !tries.some((t) => t.state === "open" || t.state === "held")) return false;
-  const cfg = payConf(env);
-  let changed = false, token = null;
-  for (const t of tries) {
-    if (t.state !== "open" && t.state !== "held") continue;
-    try {
-      if (t.via === "paypal" && cfg.paypal) {
-        token = token || await paypalToken(cfg.paypal);
-        const path = "/v2/checkout/orders/" + encodeURIComponent(t.id);
-        let o = await paypalCall(cfg.paypal, token, "GET", path);
-        if (!o.ok) { if (o.status === 404) { t.state = "dead"; changed = true; } continue; }
-        if (o.data.status === "APPROVED") {
-          o = await paypalCall(cfg.paypal, token, "POST", path + "/capture", null, { "PayPal-Request-Id": t.id + "-capture", Prefer: "return=representation" });
-          if (!o.ok) o = await paypalCall(cfg.paypal, token, "GET", path); // e.g. captured a moment ago
-          if (!o.ok) continue;
-        }
-        if (o.data.status === "VOIDED") { t.state = "dead"; changed = true; continue; }
-        if (o.data.status !== "COMPLETED") continue;
-        const pu = (o.data.purchase_units || [])[0] || {};
-        const cap = ((pu.payments || {}).captures || [])[0];
-        const mine = cap && (pu.custom_id === job.id || pu.reference_id === job.id || cap.custom_id === job.id);
-        if (!mine || !cap.amount || cap.amount.currency_code !== "USD" || Math.abs(Number(cap.amount.value) - t.amount) > 0.005) continue;
-        if (cap.status === "COMPLETED") { paySent(job, t, "paypal", cap.id, Number(cap.amount.value)); return true; }
-        if (cap.status === "PENDING" && t.state !== "held") { t.state = "held"; changed = true; }
-      } else if (t.via === "stripe" && cfg.stripe) {
-        const s = await stripeCall(cfg.stripe, "GET", "/v1/checkout/sessions/" + encodeURIComponent(t.id));
-        if (!s.ok) { if (s.status === 404) { t.state = "dead"; changed = true; } continue; }
-        const d = s.data;
-        if (d.status === "expired") { t.state = "dead"; changed = true; continue; }
-        if (d.payment_status === "paid" && d.client_reference_id === job.id && d.currency === "usd" && d.amount_total === Math.round(t.amount * 100)) {
-          paySent(job, t, "stripe", typeof d.payment_intent === "string" ? d.payment_intent : (d.payment_intent && d.payment_intent.id) || d.id, d.amount_total / 100);
-          return true;
-        }
-      }
-    } catch { /* provider unreachable: checked again next time the case is opened */ }
-  }
-  return changed;
 }
 
 /* ------------------------------------------- Staff, roles and permissions */
@@ -819,6 +703,9 @@ async function staffFor(env, email) {
 // (orders.view, cases.all, cases.assign, reports.view, techpay.manage) never show another technician's cases or
 // orders to a KTV. QC (cases.qc) and staff managers (staff.manage) keep the wider view.
 const techOnly = (who) => !!who && !who.viaKey && who.can("cases.design") && !who.can("cases.qc") && !who.can("staff.manage");
+// Who sees which customer the work is for (name, clinic): the KTV and QC work with the customer code only (owner's rule
+// 2026-12-22: customers and KTVs are kept apart). Email and phone were never theirs (cases.customer / customers.view).
+const seesCust = (who) => !!who && (who.viaKey || ["customers.view", "cases.customer", "orders.edit"].some((p) => who.can(p)));
 // Who may see a case in the workspace (the customer who owns it is handled separately).
 function staffSees(who, j) {
   if (!who || !who.staff) return false;
@@ -1335,8 +1222,20 @@ async function copyKvFile(env, id, fid, ctx) {
 const jobItem = (id, m) => ({ id, owner: m.o, title: m.t, status: m.s, created: m.c, updated: m.u, lastBy: m.lb, storedMB: m.sz || 0,
   service: m.sv || "", ownerName: m.on || "", trial: !!m.tr, price: m.p ?? null, pay: m.py || "",
   designer: m.d || "", qcBy: m.q || "", stage: m.g || "", order: normCode(m.oc), orderId: m.oi || 0 });
+// (the customer's own list: no price, no payment state)
 const ownItem = (id, m) => ({ id, owner: m.o, title: m.t, status: m.s, created: m.c, updated: m.u, lastBy: m.lb, storedMB: m.sz || 0,
-  service: m.sv || "", ownerName: m.on || "", trial: !!m.tr, pay: m.py || "", order: normCode(m.oc) });
+  service: m.sv || "", ownerName: m.on || "", trial: !!m.tr, order: normCode(m.oc), ...(m.oi ? { oid: m.oi } : {}) });
+// how many of D.EIGHT's notes wait for the customer's answer, and when the last one was written (one query for a whole list)
+async function withNoteCounts(DB, items) {
+  const ids = items.map((x) => x.oid).filter(Boolean);
+  if (ids.length) {
+    const by = new Map((await rows(DB.prepare(`SELECT order_id, SUM(kind = 'ask' AND done = 0) AS ask, COUNT(*) AS n, MAX(updated) AS at FROM order_notes
+      WHERE order_id IN (SELECT value FROM json_each(?)) GROUP BY order_id`).bind(JSON.stringify(ids)))).map((r) => [r.order_id, r]));
+    for (const x of items) { const r = by.get(x.oid); if (r) Object.assign(x, { notes: r.n, asks: r.ask || 0, notesAt: r.at || 0 }); }
+  }
+  for (const x of items) delete x.oid;
+  return items;
+}
 
 // KV only: each customer's case ids are kept in "own:<email>" so their list needs no KV "list" request
 // (the free plan allows 1,000 list requests a day but 100,000 reads).
@@ -1367,6 +1266,7 @@ async function listOwnJobs(env, email) {
     const DB = await bookDb(env), left = (await kvJobsLeft(env, DB)).filter((k) => k.m.o === email);
     items = (await rows(DB.prepare("SELECT id, meta FROM jobs WHERE owner = ? ORDER BY updated DESC LIMIT 500").bind(email))).map((r) => ownItem(r.id, JSON.parse(r.meta)));
     for (const k of left) items.push(ownItem(k.id, k.m));
+    await withNoteCounts(DB, items);
   } else {
     const ids = (await ownerIds(env, email, true)).slice(0, 500);
     const got = await Promise.all(ids.map((id) => env.CASES.getWithMetadata("job:" + id)));
@@ -1408,6 +1308,7 @@ async function listJobs(env, owner, who) {
     // each staff member sees the cases their permissions allow, without fields they may not see
     items = items.filter((j) => staffSees(who, j)).map((j) => {
       if (!who.can("cases.customer")) j.owner = "";
+      if (!seesCust(who)) j.ownerName = "";
       if (!who.can("billing.view")) { j.price = null; j.pay = ""; }
       return j;
     });
@@ -1441,29 +1342,32 @@ async function jobView(env, job, who = null) {
     if (who.can("ai.use")) v.ai = ai || null;
     if (!who.can("cases.customer")) v.owner = "";
     if (!who.can("cases.chat_read")) v.thread = (v.thread || []).filter((m) => m.by === "system");
+    if (!who.can("billing.view")) v.thread = (v.thread || []).filter((m) => !isPayLine(m));
+    if (!seesCust(who)) { v.ownerName = ""; v.thread = (v.thread || []).map((m) => (m.by === "client" ? { ...m, name: "Khách hàng" } : m)); }
     return v;
   }
-  // the customer: no internal files, notes, workflow, price or payment attempts
+  // the customer: no internal files, notes or workflow; of the money only the cost the owner typed for them (cost, below)
+  for (const k of ["pay", "paid"]) delete rest[k];
+  rest.thread = (rest.thread || []).filter((m) => !isPayLine(m));
+  rest.updates = [];
   rest.files = (rest.files || []).filter((f) => f.kind !== "design").map(({ by, ...f }) => f);
   // files the team sent from the order's team chat (owner's rule 2026-11-25), downloaded from the customer's order
   rest.sent = [];
   if (job.orderId && env.DB) try {
     const DB = await bookDb(env), base = "/api/my/orders/" + job.orderId + "/files/";
-    const [fl, pf] = await DB.batch([DB.prepare(MY_ORDER_FILES).bind(job.orderId),
-      DB.prepare("SELECT o.*, c.pay_first AS pay_first, c.show_prices AS show_prices FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = ?").bind(job.orderId)]);
-    const ord = (pf.results || [])[0] || {};
+    const [fl, pf, nl] = await DB.batch([DB.prepare(MY_ORDER_FILES).bind(job.orderId),
+      DB.prepare("SELECT o.*, c.pay_first AS pay_first FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = ?").bind(job.orderId),
+      DB.prepare(MY_NOTES).bind(job.orderId)]);
+    const ord = (pf.results || [])[0];
     rest.sent = (fl.results || []).map((f) => ({ fid: f.fid, name: f.name, size: f.size, at: f.final_at, url: base + f.fid, ...(f.th ? { thumb: base + f.fid + "/thumb" } : {}) }));
-    rest.sentLocked = !!ord.pay_first && (job.pay === "due" || job.pay === "check");
-    // the money of the case's order, when the customer record shows prices (same card as an order of the book)
-    if (ord.show_prices && ord.status !== "cancelled") rest.charges = await orderCharges(DB, ord);
+    rest.sentLocked = !!ord && filesLocked(ord, !!ord.pay_first);
+    rest.updates = (nl.results || []).map(myNote);
+    if (ord) rest.cost = myCost(ord);
   } catch (err) { console.error("sent files", err && err.message); }
   delete rest.orderId;
-  const amount = (job.pay === "paid" || job.pay === "check") && job.paid ? job.paid.amount : job.pay === "due" ? amountDue(job) || null : null;
-  const payOpen = job.pay === "due" && (payTries || []).some((t) => t.state === "open" || t.state === "held");
-  const held = payOpen && (payTries || []).some((t) => t.state === "held");
-  if (rest.paid) rest.paid = { via: rest.paid.via, amount: rest.paid.amount, at: rest.paid.at, confirmed: !!rest.paid.confirmed };
-  return { ...rest, amount, payOpen, payHeld: held, previews, assigned: !!designer };
+  return { ...rest, previews, assigned: !!designer };
 }
+const isPayLine = (m) => m.by === "system" && /^pay:/.test(m.text || "");
 
 async function handleJobs(request, env, url, who) {
   const path = url.pathname;
@@ -1547,7 +1451,7 @@ async function caseState(env, who, id) {
     const other = by === "client" ? "admin" : "client";
     const t = await (await bookDb(env)).prepare("SELECT name, at FROM typing WHERE job = ? AND side = ? AND at > ?")
       .bind(id, other, Date.now() - TYPING_MS).first();
-    if (t) typing = { side: other, name: other === "admin" ? "D.EIGHT" : t.name || "" };
+    if (t) typing = { side: other, name: other === "admin" ? "D.EIGHT" : seesCust(who) ? t.name || "" : "Khách hàng" };
   }
   return json({ state: { updated: job.updated, typing } });
 }
@@ -1660,62 +1564,20 @@ async function caseRequest(request, env, url, who, m, memo) {
     job.price = price; job.due = due; job.trial = !!b.trial;
     if (b.pay === "paid" && job.pay !== "paid") {
       // D.EIGHT has the money: confirms a reported payment, or records one received another way
-      await syncPayment(env, job);
       payConfirm(job, actor, amountDue(job));
     } else if (b.pay === "due" && job.pay === "check") payReject(job);
     else if (b.pay !== "paid" && b.pay !== "check") { job.pay = b.pay; delete job.paid; }
-    job.updated = Date.now(); job.lastBy = "admin";
+    job.updated = Date.now(); // (money is not news for the customer: lastBy stays)
     await saveJob(env, job);
     return json({ job: await jobView(env, job, viewer) });
   }
 
-  // customer starts a payment: returns the PayPal / Stripe page to send them to
-  if (sub === "/pay" && method === "POST") {
-    if (by !== "client") return json({ error: "Only the customer can pay for this case." }, 403);
-    let b; try { b = await request.json(); } catch { b = {}; }
-    const via = b.via === "paypal" || b.via === "stripe" ? b.via : "";
-    if (!via || !payConf(env)[via] || !(await loadSettings(env)).onlinePay) return json({ error: "This payment method is not available." }, 400);
-    if (await syncPayment(env, job)) await saveJob(env, job);   // an earlier attempt may already have gone through
-    if (job.pay === "paid" || job.pay === "check") return json({ paid: job.pay === "paid", sent: job.pay === "check", job: await jobView(env, job) });
-    const amount = amountDue(job);
-    if (job.pay !== "due" || !amount) return json({ error: "There is nothing to pay on this case yet." }, 409);
-    const recent = (job.payTries || []).filter((t) => Date.now() - t.at < 10 * 60 * 1000).length;
-    if (recent >= PAY_TRIES_MAX) return json({ error: "Too many payment attempts. Please wait a few minutes and try again." }, 429);
-    let out;
-    try { out = await (memo.pay ||= startPayment(env, job, via, url.origin, amount)); }
-    catch (err) { return json({ error: err.message }, err.status || 502); }
-    job.payTries = [{ via, id: out.id, amount, at: Date.now(), state: "open" }, ...(job.payTries || []).filter((t) => t.state !== "dead")].slice(0, PAY_TRIES_MAX);
-    await saveJob(env, job);
-    return json({ url: out.url });
-  }
-
-  // after the provider's page, or when the case is opened: ask the provider what happened
-  if (sub === "/pay/check" && method === "POST") {
-    if (!isOwner && !who.can("billing.view")) return nope();
-    if (await syncPayment(env, job)) await saveJob(env, job);
-    return json({ paid: job.pay === "paid", sent: job.pay === "check", job: await jobView(env, job, viewer) });
-  }
-
-  // customer: "I paid another way" (bank transfer, Payoneer...) with a reference; D.EIGHT confirms it
-  if (sub === "/pay/claim" && method === "POST") {
-    if (!isOwner) return nope();
-    let b; try { b = await request.json(); } catch { b = {}; }
-    const note = clip(b.note, 300);
-    if (job.pay !== "due" || !amountDue(job)) return json({ error: "There is nothing to pay on this case." }, 409);
-    if (note.length < 3) return json({ error: "Please tell us how you paid (for example the transfer reference)." }, 400);
-    paySent(job, null, "claim", "", amountDue(job), note);
-    job.lastBy = "client";
-    await saveJob(env, job);
-    return json({ sent: true, job: await jobView(env, job) });
-  }
-
-  // D.EIGHT: the money arrived (or did not)
+  // D.EIGHT: the money of a payment reported before 2026-12-22 arrived (or did not); nothing new gets reported on the site
   if (sub === "/pay/confirm" && method === "POST") {
     if (!need("billing.edit")) return nope();
     let b; try { b = await request.json(); } catch { b = {}; }
     if (job.pay !== "check") return json({ error: "Ca này không có thanh toán chờ xác nhận." }, 409);
     if (b.ok) payConfirm(job, actor, amountDue(job)); else payReject(job);
-    job.lastBy = "admin";
     await saveJob(env, job);
     return json({ job: await jobView(env, job, viewer) });
   }
@@ -1999,7 +1861,7 @@ async function caseRequest(request, env, url, who, m, memo) {
 // The tables are created automatically the first time the database is used.
 // Free plan limits kept in mind: 50 queries per request (bulk work uses json_each), 100 bound values per query.
 
-const DB_VERSION = 11;
+const DB_VERSION = 12;
 const VN_MS = 7 * 3600 * 1000;
 const vnDay = (ms) => new Date(ms + VN_MS).toISOString().slice(0, 10);
 const dayStart = (day) => Date.parse(day + "T00:00:00Z") - VN_MS;      // 00:00 in Vietnam, as ms
@@ -2152,7 +2014,21 @@ async function migrateV9(DB) {
 const SCHEMA_V10 = [`ALTER TABLE order_files ADD COLUMN final INTEGER NOT NULL DEFAULT 0`, `ALTER TABLE order_files ADD COLUMN final_at INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE order_files ADD COLUMN final_by TEXT NOT NULL DEFAULT ''`, `ALTER TABLE customers ADD COLUMN pay_first INTEGER NOT NULL DEFAULT 0`,
   `CREATE INDEX IF NOT EXISTS f_final ON order_files (order_id, final)`];
-// v11 (owner's rule 2026-11-25): a customer record can let its portal accounts see the money of their orders
+// v12 (owner's request 2026-12-22): notes the KTV writes for the customer about one order, shown on that case in the portal
+const SCHEMA_V12 = [`CREATE TABLE IF NOT EXISTS order_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'info',
+  vi TEXT NOT NULL, en TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, updated INTEGER NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0)`, `CREATE INDEX IF NOT EXISTS order_notes_o ON order_notes (order_id, id)`];
+// …and what the owner lets the customer see of the cost of a case, typed by hand (2026-12-22): fee (NULL = not filled in, the
+// customer sees nothing), fee_paid, a short line. Kept apart from the order book's own total and payments.
+const SCHEMA_V12_FEE = ["fee REAL", "fee_paid REAL NOT NULL DEFAULT 0", "fee_note TEXT NOT NULL DEFAULT ''", "fee_at INTEGER NOT NULL DEFAULT 0"].map((c) => "ALTER TABLE orders ADD COLUMN " + c);
+async function migrateV12(DB) {
+  await DB.batch(SCHEMA_V12.map((s) => DB.prepare(s)));
+  for (const sql of SCHEMA_V12_FEE) {
+    try { await DB.prepare(sql).run(); }
+    catch (err) { if (!/duplicate column|already exists/i.test(String(err && err.message))) throw err; }
+  }
+}
+// v11 (2026-11-25): "show prices" on the customer record. Not used since 2026-12-22 (no money on the customer's side); the column stays.
 const SCHEMA_V11 = [`ALTER TABLE customers ADD COLUMN show_prices INTEGER NOT NULL DEFAULT 0`];
 async function migrateV11(DB) {
   for (const sql of SCHEMA_V11) {
@@ -2205,6 +2081,7 @@ async function bookDb(env) {
     if (v < 9) await migrateV9(env.DB);
     if (v < 10) await migrateV10(env.DB);
     if (v < 11) await migrateV11(env.DB);
+    if (v < 12) await migrateV12(env.DB);
     if (v < DB_VERSION) await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(String(DB_VERSION)).run();
     DB_SCHEMA_OK = DB_VERSION;
   }
@@ -2234,7 +2111,7 @@ function insertNextCode(DB, cols, o, tail = "") {
 /* ---- settings (KV, work without the database) */
 // revOpen (owner's rule 2026-11-11): revisions are free until the customer approves; off = the fixed number freeRevisions.
 // proofCases / quotes: what the homepage may show as proof (cases designed, customers' own words); empty = that part stays hidden.
-const SETTINGS_DEFAULT = { onlinePay: false, autoTrial: false, spamWords: "", blockEmails: "", siteHost: "", freeRevisions: 2, revOpen: true, proofCases: 0, quotes: [] };
+const SETTINGS_DEFAULT = { autoTrial: false, spamWords: "", blockEmails: "", siteHost: "", freeRevisions: 2, revOpen: true, proofCases: 0, quotes: [] };
 const QUOTES_MAX = 3;
 // how long a design takes, counted from a complete case (owner's rule 2026-11-11; cases come in 24/7). The pages carry the same figures.
 const TURNAROUND = { single: "6–8", arch: "8–12" };
@@ -2243,6 +2120,7 @@ async function loadSettings(env) {
   const c = cacheGet("@settings");
   if (c) return c.v;
   const s = { ...SETTINGS_DEFAULT, ...((await env.CASES.get("cfg:settings", "json")) || {}) };
+  delete s.onlinePay; // saved by the site before 2026-12-22, when payment was taken off it
   staffCache.set("@settings", { at: Date.now(), v: s });
   return s;
 }
@@ -2263,12 +2141,27 @@ function seesOrder(who, o) {
 // Files for the customer (owner's rule 2026-11-25): the KTV of the order, or whoever may deliver, sends a team-chat file to the
 // customer; it shows in the customer portal at once. The team chat, the staff and every other file stay internal.
 const canSendFiles = (who, o) => who.viaKey || who.can("cases.deliver") || (who.can("cases.design") && !!who.email && o.designer === who.email);
-// "Pay first" on the customer record: the files of an order download only once it is paid. An order of the book is paid
-// when its total is covered; a portal case pays in the portal, so its own payment state decides (due or waiting = locked).
-async function filesLocked(env, o, payFirst) {
-  if (!payFirst || o.status === "cancelled") return false;
-  if (o.job_id) { const j = await loadJob(env, o.job_id); return !!j && (j.pay === "due" || j.pay === "check"); }
-  return o.charge === "charge" && o.total - o.paid > 0.004;
+// "Pay first" on the customer record: the files of an order download only once its total is covered in the order book
+// (also for an order from a portal case: nothing is paid on the site since 2026-12-22).
+const filesLocked = (o, payFirst) => !!payFirst && o.status !== "cancelled" && o.charge === "charge" && o.total - o.paid > 0.004;
+
+/* ---- notes for the customer (owner's request 2026-12-22): the KTV writes what the customer should know about a case in a box
+   of its own on the order; the customer reads it on that case in the portal, always from "D.EIGHT". kind: "ask" = we need
+   the customer's answer (open until marked done), "info" = for their information. The KTV and the customer stay apart: the
+   customer never gets a name, and a note from someone who may not message customers cannot carry a way to contact them. */
+const NOTES_MAX = 40, NOTE_LEN = 1200;
+const canNote = (who, o) => canSendFiles(who, o) || who.can("cases.chat");
+const freeNote = (who) => who.viaKey || who.can("cases.chat") || who.can("cases.deliver");
+const MY_NOTES = "SELECT id, kind, vi, en, at, updated, done FROM order_notes WHERE order_id = ? ORDER BY id DESC";
+const myNote = (n) => ({ id: n.id, kind: n.kind, vi: n.vi, en: n.en || n.vi, at: n.at, updated: n.updated, done: !!n.done });
+function contactIn(text) {
+  const t = String(text || "");
+  if (/[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(t)) return "địa chỉ email";
+  if (/https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|vn|io|me|co|app|link|info|biz|site|online)\b/i.test(t)) return "đường link";
+  if (/\b(?:zalo|whats\s?app|telegram|viber|wechat|messenger|facebook|instagram|skype|line id)\b/i.test(t)) return "tên ứng dụng nhắn tin";
+  // a phone number: +84 …, 0xxx xxx xxx, or 10 digits and more in one piece (tooth lists and measurements are left alone)
+  if (/\+\s?\d[\d\s().-]{7,}\d/.test(t) || /(?:^|[^\d.,])0\d{2,3}[\s.-]?\d{3}[\s.-]?\d{3,4}(?!\d)/.test(t) || /\d{10,}/.test(t)) return "số điện thoại";
+  return "";
 }
 // a file sent for an order that came from a portal case: the case shows it, so the case counts as updated by D.EIGHT
 // (the customer's list says "New update" and an open case page redraws with the file)
@@ -2306,49 +2199,55 @@ const myOrderRow = (o) => ({ id: o.id, code: o.code, title: o.ref || o.patient |
   status: MY_ORDER_STATUS[o.status] || "received", received: o.received_at, delivered: o.delivered_at || 0,
   updated: Math.max(o.updated_at || 0, o.files_at || 0), files: o.files || 0, filesAt: o.files_at || 0 });
 const MY_ORDER_FILES = "SELECT fid, name, size, final_at, thumb != '' AS th FROM order_files WHERE order_id = ? AND final = 1 ORDER BY final_at, id";
-// The money of an order as the customer sees it, only when their customer record says "show prices" (owner's rule
-// 2026-11-25): their services, quantities and unit prices, the surcharge and adjustment, the total, what is paid and what is
-// left. Built field by field: never the KTV's pay, product codes or item notes.
-const myMoney = (o) => ({ total: o.total, paid: o.paid, due: o.charge === "charge" ? rnd(Math.max(0, o.total - o.paid), o.currency) : 0, currency: o.currency, charge: o.charge || "charge" });
-async function orderCharges(DB, o) {
-  const items = await rows(DB.prepare(`SELECT i.qty, i.price, i.amount, i.teeth, i.name AS name_vi, COALESCE(p.name_en, '') AS name_en
-    FROM order_items i LEFT JOIN products p ON p.code = i.product WHERE i.order_id = ? ORDER BY i.sort, i.id`).bind(o.id));
-  return { ...myMoney(o), subtotal: o.subtotal, adj_pct: o.adj_pct || 0, adj_pct_amount: rnd(o.subtotal * (o.adj_pct || 0) / 100, o.currency), adj_amount: o.adj_amount || 0,
-    items: items.map((x) => ({ name: x.name_en || x.name_vi, name_vi: x.name_vi, teeth: x.teeth || "", qty: x.qty, price: x.price, amount: x.amount })) };
+// The cost of a case as the customer sees it (owner's rule 2026-12-22): only what the owner typed for that case, never worked
+// out from the price lists or the order book; null until it is filled in.
+const myCost = (o) => (o.fee === null || o.fee === undefined ? null : { fee: o.fee, paid: o.fee_paid || 0, due: rnd(Math.max(0, o.fee - (o.fee_paid || 0)), o.currency), currency: o.currency, note: o.fee_note || "" });
+// all of them together, per currency
+function costSums(list) {
+  const by = new Map();
+  for (const c of list) {
+    const s = by.get(c.currency) || { currency: c.currency, n: 0, fee: 0, paid: 0, due: 0 };
+    s.n++; for (const k of ["fee", "paid", "due"]) s[k] = rnd(s[k] + c[k], c.currency);
+    by.set(c.currency, s);
+  }
+  return [...by.values()];
 }
-// the account as the staff see it on the customer record: billed, paid, left to pay, credit (per currency)
-async function customerBalance(DB, cid) {
-  const [st, pays] = await DB.batch([
-    DB.prepare("SELECT currency, COUNT(*) AS n, SUM(total) AS billed, SUM(paid) AS paid_in FROM orders WHERE customer_id = ? AND status != 'cancelled' GROUP BY currency").bind(cid),
-    DB.prepare("SELECT currency, SUM(amount) AS a FROM payments WHERE customer_id = ? GROUP BY currency").bind(cid)]);
-  const out = (st.results || []).map((s) => {
-    const inn = ((pays.results || []).find((p) => p.currency === s.currency) || {}).a || 0;
-    return { currency: s.currency, orders: s.n, billed: s.billed, paid: s.paid_in, due: rnd(Math.max(0, s.billed - s.paid_in), s.currency), credit: rnd(Math.max(0, inn - s.paid_in), s.currency) };
-  });
-  for (const p of pays.results || []) if (!out.some((s) => s.currency === p.currency)) out.push({ currency: p.currency, orders: 0, billed: 0, paid: 0, due: 0, credit: rnd(p.a, p.currency) });
+const COST_SQL = "SELECT id, code, status, patient, ref, service, received_at, currency, fee, fee_paid, fee_note, job_id, login FROM orders WHERE customer_id = ? AND fee IS NOT NULL AND status != 'cancelled' ORDER BY received_at DESC, id DESC LIMIT 1000";
+// When an order reached each step the customer sees, from the order's own log (last time each one happened).
+const STEP_LINES = [["in_design", /^(?:Bắt đầu thiết kế|Giao KTV: \S+@|Trạng thái: design)/], ["review", /^(?:Gửi bác sĩ duyệt|Gửi bản xem 3D cho bác sĩ|Trạng thái: review)/],
+  ["approved", /^(?:Bác sĩ đã duyệt|Trạng thái: approved)/]];
+function orderTimes(o, lines) {
+  const out = { received: o.received_at };
+  for (const l of lines) for (const [k, re] of STEP_LINES) if (re.test(l.text) && !(k === "in_design" && out[k])) out[k] = l.at;
+  if (o.delivered_at) out.delivered = o.delivered_at;
   return out;
 }
+const STEP_SQL = `SELECT at, text FROM order_msgs WHERE order_id = ? AND kind = 'sys' AND (text LIKE 'Bắt đầu%' OR text LIKE 'Giao KTV%' OR text LIKE 'Gửi b%' OR text LIKE 'Bác sĩ đã%' OR text LIKE 'Trạng thái%') ORDER BY id LIMIT 200`;
 // pv: "view as customer" (staff preview of one customer record: every account of it at once, read only)
 async function myOrders(request, env, url, who, pv = null) {
   const email = pv ? "" : String(who.email || "").toLowerCase();
   const base = pv ? pv.base + "/orders" : "/api/my/orders", sub = url.pathname.slice(base.length);
   if (request.method !== "GET") return json({ error: "Method not allowed." }, 405);
-  if (!sub) {
+  if (!sub || sub === "/costs") {
     if ((!email && !pv) || !env.DB) return json({ items: [] });
     const DB = await bookDb(env);
-    const cust = pv ? await DB.prepare("SELECT id, show_prices FROM customers WHERE id = ?").bind(pv.cid).first()
-      : await DB.prepare("SELECT c.id, c.show_prices FROM customer_logins l JOIN customers c ON c.id = l.customer_id WHERE l.email = ?").bind(email).first();
+    const cust = pv ? await DB.prepare("SELECT id FROM customers WHERE id = ?").bind(pv.cid).first()
+      : await DB.prepare("SELECT c.id FROM customer_logins l JOIN customers c ON c.id = l.customer_id WHERE l.email = ?").bind(email).first();
     if (!cust) return json({ items: [] });
+    const costs = await rows(DB.prepare(COST_SQL).bind(cust.id));
+    if (sub) { // the summary table: every case with a cost (case = the portal case, for the account that sent it)
+      const own = pv ? new Set((await rows(DB.prepare("SELECT email FROM customer_logins WHERE customer_id = ?").bind(cust.id))).map((x) => x.email)) : new Set([email]);
+      return json({ items: costs.map((o) => ({ id: o.id, code: o.code, title: o.ref || o.patient || "", service: o.service, status: MY_ORDER_STATUS[o.status] || "received", received: o.received_at,
+        case: o.job_id && own.has(o.login) ? o.job_id : "", ...myCost(o) })), sums: costSums(costs.map(myCost)) });
+    }
     // an order from a portal case shows as that case to the account that sent it (in a preview: to every account of the record)
     const notMine = pv ? "o.login NOT IN (SELECT email FROM customer_logins WHERE customer_id = ?)" : "o.login != ?";
     const list = await rows(DB.prepare(`SELECT o.id, o.code, o.status, o.patient, o.ref, o.service, o.received_at, o.updated_at, o.delivered_at,
-        o.total, o.paid, o.currency, o.charge,
         (SELECT COUNT(*) FROM order_files f WHERE f.order_id = o.id AND f.final = 1) AS files,
         (SELECT COALESCE(MAX(f.final_at), 0) FROM order_files f WHERE f.order_id = o.id AND f.final = 1) AS files_at
       FROM orders o WHERE o.customer_id = ? AND (o.job_id = '' OR ${notMine}) AND o.status != 'cancelled'
       ORDER BY o.received_at DESC, o.id DESC LIMIT 300`).bind(cust.id, pv ? cust.id : email));
-    if (!cust.show_prices) return json({ items: list.map(myOrderRow) });
-    return json({ items: list.map((o) => ({ ...myOrderRow(o), money: myMoney(o) })), balance: await customerBalance(DB, cust.id) });
+    return json({ items: await withNoteCounts(DB, list.map((o) => ({ ...myOrderRow(o), oid: o.id }))), costs: costSums(costs.map(myCost)) });
   }
   const m = sub.match(/^\/(\d+)(?:\/files\/([A-Za-z0-9]{10})(\/thumb)?)?$/);
   if (!m) return json({ error: "Not found." }, 404);
@@ -2357,22 +2256,21 @@ async function myOrders(request, env, url, who, pv = null) {
   const DB = await bookDb(env), id = +m[1];
   // the order is theirs: their customer record (any linked account), or the account that sent it as a portal case;
   // mine = it came from a portal case sent by this account (a preview: by any account of the record)
-  const o = pv ? await DB.prepare(`SELECT o.*, c.pay_first AS pay_first, c.show_prices AS show_prices,
+  const o = pv ? await DB.prepare(`SELECT o.*, c.pay_first AS pay_first,
       (o.login != '' AND EXISTS (SELECT 1 FROM customer_logins l WHERE l.customer_id = o.customer_id AND l.email = o.login)) AS mine
       FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = ? AND o.customer_id = ?`).bind(id, pv.cid).first()
-    : await DB.prepare(`SELECT o.*, c.pay_first AS pay_first, c.show_prices AS show_prices, (o.login != '' AND o.login = ?) AS mine FROM orders o JOIN customers c ON c.id = o.customer_id
+    : await DB.prepare(`SELECT o.*, c.pay_first AS pay_first, (o.login != '' AND o.login = ?) AS mine FROM orders o JOIN customers c ON c.id = o.customer_id
       WHERE o.id = ? AND (o.customer_id IN (SELECT customer_id FROM customer_logins WHERE email = ?) OR (o.login != '' AND o.login = ?))`).bind(email, id, email, email).first();
   if (!o) return nf();
   if (!m[2]) {
     if (o.status === "cancelled" && !o.job_id) return nf();
-    const files = await rows(DB.prepare(MY_ORDER_FILES).bind(id));
-    const locked = await filesLocked(env, o, !!o.pay_first);
+    const [fl, nl, sl] = await DB.batch([DB.prepare(MY_ORDER_FILES).bind(id), DB.prepare(MY_NOTES).bind(id), DB.prepare(STEP_SQL).bind(id)]);
+    const files = fl.results || [], locked = filesLocked(o, !!o.pay_first);
     const row = myOrderRow({ ...o, files: files.length, files_at: files.reduce((t, f) => Math.max(t, f.final_at), 0) });
     // case: the portal case this order came from, when this account sent it (its page has the files, chat and approval)
     return json({ order: { ...row, doctor: o.doctor, clinic: o.clinic, teeth: o.teeth, material: o.material, shade: o.shade, case: o.job_id && o.mine ? o.job_id : "",
       files: files.map((f) => ({ fid: f.fid, name: f.name, size: f.size, at: f.final_at, ...(f.th ? { th: 1 } : {}) })), locked,
-      ...(locked && !o.job_id ? { due: rnd(o.total - o.paid, o.currency), currency: o.currency } : {}),
-      ...(o.show_prices ? { charges: await orderCharges(DB, o) } : {}) } });
+      updates: (nl.results || []).map(myNote), times: orderTimes(o, sl.results || []), cost: myCost(o) } });
   }
   const f = await DB.prepare("SELECT fid, name, parts, gz, st, thumb FROM order_files WHERE order_id = ? AND fid = ? AND final = 1").bind(id, m[2]).first();
   if (!f) return json({ error: "File not found." }, 404);
@@ -2380,7 +2278,7 @@ async function myOrders(request, env, url, who, pv = null) {
     if (!f.thumb) return json({ error: "No preview picture." }, 404);
     return new Response(b64urlDecode(f.thumb), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=604800", ...PRIVATE_HEADERS } });
   }
-  if (await filesLocked(env, o, !!o.pay_first)) return json({ error: "Please settle this order before downloading its files.", locked: true }, 402);
+  if (filesLocked(o, !!o.pay_first)) return json({ error: "These files are not released yet. Please message D.EIGHT.", locked: true }, 402);
   return partsResponse(env, f, (n) => orderPartKey(id, f.fid, n));
 }
 
@@ -2394,17 +2292,17 @@ async function previewAs(request, env, url, who) {
   if (request.method !== "GET") return json({ error: "Chế độ xem thử chỉ để xem." }, 405);
   if (!env.DB) return json({ error: "Cần sổ đơn hàng (D1) để xem thử." }, 503);
   const DB = await bookDb(env), cid = +m[1], sub = m[2] || "", base = "/api/my/preview/" + cid;
-  const c = await DB.prepare("SELECT id, code, name, show_prices, pay_first FROM customers WHERE id = ?").bind(cid).first();
+  const c = await DB.prepare("SELECT id, code, name, pay_first FROM customers WHERE id = ?").bind(cid).first();
   if (!c) return json({ error: "Không tìm thấy khách hàng." }, 404);
   const logins = (await rows(DB.prepare("SELECT email FROM customer_logins WHERE customer_id = ?").bind(cid))).map((x) => x.email);
-  if (!sub) return json({ customer: { id: c.id, code: c.code, name: c.name, show_prices: !!c.show_prices, pay_first: !!c.pay_first }, accounts: logins.length });
+  if (!sub) return json({ customer: { id: c.id, code: c.code, name: c.name, pay_first: !!c.pay_first }, accounts: logins.length });
   if (sub === "/orders" || sub.startsWith("/orders/")) return myOrders(request, env, url, who, { cid, base });
   // the portal cases sent by the record's accounts: the list, and one case as its owner sees it (the order's files and
   // charges through the preview, so they open here too)
   if (sub === "/jobs") {
     if (!jobsInD1(env) || !logins.length) return json({ items: [] });
-    const items = (await rows(DB.prepare("SELECT id, meta FROM jobs WHERE owner IN (SELECT value FROM json_each(?)) ORDER BY updated DESC LIMIT 500").bind(JSON.stringify(logins))))
-      .map((r) => ownItem(r.id, JSON.parse(r.meta)));
+    const items = await withNoteCounts(DB, (await rows(DB.prepare("SELECT id, meta FROM jobs WHERE owner IN (SELECT value FROM json_each(?)) ORDER BY updated DESC LIMIT 500").bind(JSON.stringify(logins))))
+      .map((r) => ownItem(r.id, JSON.parse(r.meta))));
     return json({ items });
   }
   const jm = sub.match(/^\/jobs\/([^/]+)$/);
@@ -2428,9 +2326,10 @@ function orderOut(o, who) {
     last_msg_at: o.last_msg_at || 0, last_msg_by: o.last_msg_by || "", items_text: o.items_text || "",
   };
   if ("unread" in o) out.unread = !!o.unread;
+  if (!seesCust(who)) { out.customer_name = ""; out.clinic = ""; if (o.job_id) out.created_by = ""; } // (a portal order is created by the customer's email)
   try { out.previews = JSON.parse(o.previews || "[]"); } catch { out.previews = []; }
   if (canMoney(who)) Object.assign(out, { currency: o.currency, subtotal: o.subtotal, adj_pct: o.adj_pct, adj_amount: o.adj_amount, total: o.total,
-    charge: o.charge, paid: o.paid, due: rnd(Math.max(0, o.total - o.paid), o.currency) });
+    charge: o.charge, paid: o.paid, due: rnd(Math.max(0, o.total - o.paid), o.currency), cust_cost: myCost(o), cust_cost_at: o.fee_at || 0 });
   else out.charge = o.charge === "charge" ? "" : o.charge; // free / warranty is not a secret
   if (who.viaKey || who.can("techpay.manage") || (who.can("techpay.own") && o.designer && o.designer === who.email)) Object.assign(out, { tech_cost: o.tech_cost, tech_currency: o.tech_currency });
   return out;
@@ -2847,15 +2746,6 @@ async function handleBook(request, env, url, who) {
     return json({ ok: true, changed: changed.map(({ id, from, code }) => ({ id, from, code })) });
   }
   // "pay first": the customer downloads an order's files only once it is paid (owner's choice per customer, 2026-11-25)
-  // "show prices": the customer's portal accounts see the money of their orders (owner's choice per customer, 2026-11-25).
-  // It is money, so only those who may change money switch it.
-  if ((m = path.match(/^\/api\/customers\/(\d+)\/showprices$/)) && method === "POST") {
-    if (!who.can("billing.edit")) return deny();
-    const on = (await body()).on === true;
-    const r = await DB.prepare("UPDATE customers SET show_prices = ?, updated_at = ? WHERE id = ?").bind(on ? 1 : 0, now, +m[1]).run();
-    if (!r.meta || !r.meta.changes) return json({ error: "Không tìm thấy khách hàng." }, 404);
-    return json({ ok: true, show_prices: on });
-  }
   if ((m = path.match(/^\/api\/customers\/(\d+)\/payfirst$/)) && method === "POST") {
     if (!(who.can("customers.edit") || who.can("billing.edit"))) return deny();
     const on = (await body()).on === true;
@@ -2934,7 +2824,7 @@ async function handleBook(request, env, url, who) {
         return { currency: s.currency, orders: s.n, units: s.units, ...(canMoney(who) ? { billed: s.billed, paid: s.paid_in, due: rnd(s.billed - s.paid_in, s.currency), credit: rnd(Math.max(0, inn - s.paid_in), s.currency) } : {}) };
       });
       for (const p of pays.results || []) if (canMoney(who) && !stats.some((s) => s.currency === p.currency)) stats.push({ currency: p.currency, orders: 0, units: 0, billed: 0, paid: 0, due: 0, credit: rnd(p.a, p.currency) });
-      return json({ customer: { ...custOut(c, who, []), pay_first: !!c.pay_first, ...(canMoney(who) ? { show_prices: !!c.show_prices } : {}) }, logins: lg.results || [], stats });
+      return json({ customer: { ...custOut(c, who, []), pay_first: !!c.pay_first }, logins: lg.results || [], stats });
     }
     if (method === "DELETE") {
       if (!who.can("customers.edit")) return deny();
@@ -3060,6 +2950,69 @@ async function handleBook(request, env, url, who) {
     }
     return json({ error: "Method not allowed." }, 405);
   }
+  // notes for the customer: GET list; POST {vi, en, kind} adds; POST /<nid> {vi, en, kind} edits or {done} marks; DELETE /<nid>;
+  // POST /translate {text} → {en} (nothing is saved). The KTV of the order, whoever delivers, or whoever may message customers.
+  if ((m = path.match(/^\/api\/orders\/(\d+)\/notes(?:\/(\d+|translate))?$/))) {
+    const id = +m[1];
+    const o = await DB.prepare("SELECT id, customer_id, designer, qc, status, job_id FROM orders WHERE id = ?").bind(id).first();
+    if (!o || !seesOrder(who, o)) return json({ error: "Không tìm thấy đơn hàng." }, 404);
+    const mayWrite = canNote(who, o);
+    if (!who.can("cases.notes") && !mayWrite) return deny();
+    const mine = (n) => freeNote(who) || (!!who.email && n.by === who.email);
+    const list = async () => {
+      const [nl, ac] = await DB.batch([DB.prepare("SELECT * FROM order_notes WHERE order_id = ? ORDER BY id DESC").bind(id),
+        DB.prepare("SELECT COUNT(*) AS n FROM customer_logins WHERE customer_id = ?").bind(o.customer_id)]);
+      return json({ notes: (nl.results || []).map((n) => ({ ...n, done: !!n.done, edit: mayWrite && mine(n) })), canWrite: mayWrite, accounts: ((ac.results || [])[0] || {}).n || 0 });
+    };
+    if (method === "GET" && !m[2]) return list();
+    if (!mayWrite) return json({ error: "Chỉ KTV của đơn hoặc người phụ trách khách mới viết note cho khách." }, 403);
+    if (m[2] === "translate") {
+      if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+      const text = clip((await body()).text, NOTE_LEN);
+      if (text.length < 3) return json({ error: "Viết nội dung note trước." }, 400);
+      return json({ en: clip(await translateText(env, text, "en"), NOTE_LEN * 2) });
+    }
+    const checked = (b) => {
+      const vi = clip(b.vi, NOTE_LEN), en = clip(b.en, NOTE_LEN * 2);
+      if (vi.length < 3) throw bookErr("Viết nội dung note.");
+      if (en.length < 2) throw bookErr("Cần có bản tiếng Anh cho khách đọc.");
+      const hit = freeNote(who) ? "" : contactIn(vi) || contactIn(en);
+      if (hit) throw bookErr("Note cho khách không được có " + hit + ". Mọi liên hệ với khách đi qua D.EIGHT.");
+      return { vi, en, kind: b.kind === "ask" ? "ask" : "info" };
+    };
+    if (method === "POST" && !m[2]) {
+      const n = checked(await body());
+      const cnt = await DB.prepare("SELECT COUNT(*) AS n FROM order_notes WHERE order_id = ?").bind(id).first();
+      if (cnt.n >= NOTES_MAX) return json({ error: "Đơn này đã có " + NOTES_MAX + " note. Xóa bớt note cũ trước." }, 409);
+      await DB.batch([DB.prepare("INSERT INTO order_notes (order_id, kind, vi, en, by, name, at, updated, done) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)").bind(id, n.kind, n.vi, n.en, actor, actorName, now, now),
+        ...chatSys(DB, id, actor, actorName, (n.kind === "ask" ? "Note cho khách (cần trao đổi): " : "Note cho khách: ") + n.vi, now)]);
+      await touchJobForFiles(env, o.job_id, now);
+      return list();
+    }
+    const n = m[2] ? await DB.prepare("SELECT * FROM order_notes WHERE id = ? AND order_id = ?").bind(+m[2], id).first() : null;
+    if (!n) return json({ error: "Không tìm thấy note này." }, 404);
+    if (!mine(n)) return json({ error: "Bạn chỉ sửa được note do mình viết." }, 403);
+    if (method === "POST") {
+      const b = await body();
+      if (typeof b.done === "boolean" && b.vi === undefined) {
+        if (!!n.done === b.done) return list();
+        await DB.batch([DB.prepare("UPDATE order_notes SET done = ?, updated = ? WHERE id = ?").bind(b.done ? 1 : 0, now, n.id),
+          ...chatSys(DB, id, actor, actorName, (b.done ? "Đã xử lý xong note cho khách: " : "Mở lại note cho khách: ") + n.vi, now)]);
+      } else {
+        const x = checked(b);
+        await DB.batch([DB.prepare("UPDATE order_notes SET vi = ?, en = ?, kind = ?, updated = ? WHERE id = ?").bind(x.vi, x.en, x.kind, now, n.id),
+          ...chatSys(DB, id, actor, actorName, "Sửa note cho khách: " + x.vi, now)]);
+      }
+      await touchJobForFiles(env, o.job_id, now);
+      return list();
+    }
+    if (method === "DELETE") {
+      await DB.batch([DB.prepare("DELETE FROM order_notes WHERE id = ?").bind(n.id), ...chatSys(DB, id, actor, actorName, "Xóa note cho khách: " + n.vi, now)]);
+      await touchJobForFiles(env, o.job_id, now);
+      return list();
+    }
+    return json({ error: "Method not allowed." }, 405);
+  }
   // send a team-chat file to the customer, or take it back: POST /files/<fid>/send {on}. The customer portal shows it at once.
   if ((m = path.match(/^\/api\/orders\/(\d+)\/files\/([A-Za-z0-9]{10})\/send$/)) && method === "POST") {
     const id = +m[1];
@@ -3136,7 +3089,7 @@ async function handleBook(request, env, url, who) {
         DB.prepare("SELECT id, code, kind, status, day, parent_id FROM orders WHERE code = ? OR code LIKE ? ORDER BY cday, seq, code").bind(root, root + "%"),
         DB.prepare("SELECT at FROM order_reads WHERE email = ? AND order_id = ?").bind(who.email, id),
         DB.prepare("SELECT fid, name, size, final_at, final_by, thumb != '' AS th FROM order_files WHERE order_id = ? AND final = 1 ORDER BY final_at, id").bind(id),
-        DB.prepare("SELECT (SELECT COUNT(*) FROM customer_logins WHERE customer_id = ?1) AS accounts, (SELECT pay_first FROM customers WHERE id = ?1) AS pay_first, (SELECT show_prices FROM customers WHERE id = ?1) AS show_prices").bind(o.customer_id),
+        DB.prepare("SELECT (SELECT COUNT(*) FROM customer_logins WHERE customer_id = ?1) AS accounts, (SELECT pay_first FROM customers WHERE id = ?1) AS pay_first").bind(o.customer_id),
       ]);
       const related = (rel.results || []).filter((x) => x.code === root || /^[RC]/.test(x.code.slice(root.length)));
       const out = { order: orderOut(o, who), items: (it.results || []).map((x) => itemOut(x, canMoney(who))), related, readAt: (rd.results[0] || {}).at || 0 };
@@ -3145,7 +3098,7 @@ async function handleBook(request, env, url, who) {
       out.sent = (sf.results || []).map((f) => ({ fid: f.fid, name: f.name, size: f.size, at: f.final_at, by: f.final_by, ...(f.th ? { th: 1 } : {}) }));
       // (whether it is paid is money: only for those who see money, never for a KTV)
       out.portal = { accounts: p.accounts || 0, canSend: !!(who.can("cases.notes") && canSendFiles(who, o)),
-        ...(canMoney(who) ? { payFirst: !!p.pay_first, showPrices: !!p.show_prices, locked: await filesLocked(env, o, !!p.pay_first) } : {}) };
+        ...(canMoney(who) ? { payFirst: !!p.pay_first, locked: filesLocked(o, !!p.pay_first) } : {}) };
       if (who.can("customers.view")) out.customer = await DB.prepare("SELECT id, code, name, kind, country, currency, contact, email, phone FROM customers WHERE id = ?").bind(o.customer_id).first();
       if (canMoney(who)) out.payments = await rows(DB.prepare("SELECT id, day, amount, currency, method, ref, note FROM payments WHERE order_id = ? ORDER BY day").bind(id));
       return json(out);
@@ -3162,11 +3115,22 @@ async function handleBook(request, env, url, who) {
       const kids = await DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE parent_id = ?").bind(id).first();
       if (kids.n) return json({ error: "Đơn đã có đơn làm lại / làm tiếp. Xóa các đơn đó trước." }, 409);
       await DB.batch([DB.prepare("DELETE FROM order_items WHERE order_id = ?").bind(id), DB.prepare("DELETE FROM order_msgs WHERE order_id = ?").bind(id),
-        DB.prepare("DELETE FROM order_files WHERE order_id = ?").bind(id),
+        DB.prepare("DELETE FROM order_files WHERE order_id = ?").bind(id), DB.prepare("DELETE FROM order_notes WHERE order_id = ?").bind(id),
         DB.prepare("DELETE FROM order_reads WHERE order_id = ?").bind(id), DB.prepare("UPDATE payments SET order_id = NULL WHERE order_id = ?").bind(id),
         DB.prepare("DELETE FROM orders WHERE id = ?").bind(id)]);
       await reallocate(DB, [o.customer_id]);
       return json({ ok: true });
+    }
+    // the cost this customer sees for this case, typed by the owner: {fee, paid, note}; fee empty = take it off the portal
+    if (sub === "/cost" && method === "POST") {
+      if (!(who.viaKey || who.can("billing.edit"))) return deny();
+      const b = await body(), empty = b.fee === null || b.fee === undefined || String(b.fee).trim() === "";
+      const fee = empty ? null : rnd(numv(b.fee), o.currency), paid = empty || b.paid === null || b.paid === undefined || String(b.paid).trim() === "" ? 0 : rnd(numv(b.paid), o.currency);
+      if (!empty && !(fee >= 0 && fee < 1e10)) return json({ error: "Chi phí không hợp lệ." }, 400);
+      if (!(paid >= 0)) return json({ error: "Số tiền đã trả không hợp lệ." }, 400);
+      if (paid > (fee || 0)) return json({ error: "Số đã trả đang lớn hơn chi phí." }, 400);
+      await DB.prepare("UPDATE orders SET fee = ?, fee_paid = ?, fee_note = ?, fee_at = ? WHERE id = ?").bind(fee, paid, empty ? "" : clip(b.note, 200), empty ? 0 : now, id).run();
+      return json({ order: orderOut(await DB.prepare(ORDER_SELECT + " WHERE o.id = ?").bind(id).first(), who) });
     }
     if (sub === "/act" && method === "POST") return orderAction(env, DB, o, await body(), who, now);
     if (sub === "/next" && method === "GET") {
@@ -3721,6 +3685,8 @@ async function updateOrder(env, DB, o, b, who, now) {
   const adjPct = canPrice && "adj_pct" in b ? Math.max(-100, Math.min(1000, numv(b.adj_pct) || 0)) : o.adj_pct;
   const adjAmt = canPrice && "adj_amount" in b ? rnd(numv(b.adj_amount) || 0, cur) : o.adj_amount;
   const t = totalsOf(useItems, adjPct, adjAmt, charge, cur);
+  // another currency: the cost typed for the customer no longer means the same amount, so it is taken off until typed again
+  if (cur !== o.currency && o.fee !== null) Object.assign(set, { fee: null, fee_paid: 0, fee_at: 0 });
   Object.assign(set, { charge, adj_pct: adjPct, adj_amount: adjAmt, units: t.units, subtotal: t.subtotal, total: t.total, updated_at: now });
   const merged = { ...o, ...set };
   set.search = searchText(merged);
@@ -3785,7 +3751,8 @@ async function listOrders(DB, who, P, now) {
   for (const term of q.split(" ").filter(Boolean).slice(0, 4)) {
     const t = (/^[\d/rc-]+$/.test(term) ? term.replace(/[/-]/g, "") : term).slice(0, 40).replace(/[%_]/g, "");
     if (!t) continue;
-    w.push("(o.search LIKE ? OR c.search LIKE ?)"); a.push("%" + t + "%", "%" + t + "%");
+    // (c.search holds the customer's name, email and phone: a KTV finds a customer by code only)
+    w.push(seesCust(who) ? "(o.search LIKE ? OR c.search LIKE ?)" : "(o.search LIKE ? OR lower(c.code) LIKE ?)"); a.push("%" + t + "%", "%" + t + "%");
   }
   if (P.get("customer")) { w.push("o.customer_id = ?"); a.push(+P.get("customer") || 0); }
   if (P.get("designer")) { const d = P.get("designer"); if (d === "none") w.push("o.designer = ''"); else if (d === "me") { w.push("(o.designer = ? OR o.qc = ?)"); a.push(who.email, who.email); } else { w.push("o.designer = ?"); a.push(d); } }

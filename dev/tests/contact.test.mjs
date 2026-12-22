@@ -76,7 +76,7 @@ r = await owner("/api/settings");
 ok(r.status === 200 && r.data.spam && r.data.spam.perIp === 4 && r.data.spam.daily === 30 && r.data.spam.minSec === 3 && r.data.turnstile === TS, "settings show the anti-spam limits and Turnstile status");
 r = await owner("/api/settings", { method: "POST", body: { spamWords: "Free iPhone\n  gift card ,", blockEmails: "Spammer.example\nonly@bad.example" } });
 ok(r.status === 200 && r.data.settings.spamWords === "free iphone\ngift card" && r.data.settings.blockEmails === "spammer.example\nonly@bad.example", "own lists are saved cleaned (lower case, one per line)");
-ok(r.data.settings.onlinePay === false || r.data.settings.onlinePay === true, "other settings kept");
+ok(typeof r.data.settings.autoTrial === "boolean", "other settings kept");
 r = await send({ message: "Claim your FREE iPhone today, limited offer for clinics" });
 ok(refused(r, "words"), "own keyword blocks");
 r = await send({ email: "bob@spammer.example" });

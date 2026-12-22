@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700&family=Noto+Serif+Display:wdth,wght@75..85,300..400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/brand.css?v=2026-12-05.1">
-<link rel="stylesheet" href="/case.css?v=2026-12-17.1">
+<link rel="stylesheet" href="/case.css?v=2026-12-22.1">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" defer></script>
 <style>
   body { background: var(--paper); }
@@ -470,6 +470,26 @@
   .ot-badge { position: absolute; top: 6px; left: 6px; padding: 2px 8px; border-radius: 999px; background: var(--ok-fill); color: #fff; font-size: 11px; font-weight: 600; line-height: 1.5; pointer-events: none; }
   .ochat-thumb.sent { box-shadow: 0 0 0 2px var(--ok-fill); }
   .ochat-thumb.sent.on { box-shadow: 0 0 0 2px #8fc0ff; }
+  .fee-form { display: grid; gap: 8px; margin-top: 14px; }
+  .fee-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .fee-form .error { margin: 0; } .fee-form .error[hidden] { display: none; }
+  .o-fee .hint { margin: 0; } .o-fee[hidden] { display: none; }
+  .cn-where { margin: 0 0 14px; }
+  .cn-form { display: grid; gap: 8px; margin: 0 0 18px; }
+  .cn-form .seg { max-width: 320px; }
+  .cn-form textarea { min-height: 84px; }
+  .cn-en { display: grid; gap: 8px; }
+  .cn-en[hidden], .cn-form .error[hidden] { display: none; }
+  .cn-form .error { margin: 0; }
+  .cn-list { list-style: none; margin: 0; padding: 0; }
+  .cn-list li { padding: 14px 0; border-top: 1px solid var(--line); }
+  .cn-list li.done { opacity: .72; }
+  .cn-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 6px; }
+  .cn-top small { color: var(--muted); font-size: 12px; }
+  .cn-vi, .cn-tr { margin: 0; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+  .cn-tr { margin-top: 4px; color: var(--muted); font-size: 14px; }
+  .cn-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+  .cn-none { margin: 0; font-size: 14px; }
   .o-sent-where, .o-sent-pay { margin: 0 0 12px; }
   .o-sent-alert { margin: 0 0 14px; padding: 12px 16px; font-size: 14px; }
   .o-sent-alert a { color: inherit; font-weight: 600; }
@@ -691,12 +711,12 @@
 </style>
 <script src="/shell.js?v=2026-12-05.1" defer></script>
 <script src="/xlsx.js?v=2026-10-26.2" defer></script>
-<script src="/orders.js?v=2026-12-17.1" defer></script>
-<script src="/books.js?v=2026-11-25.4" defer></script>
+<script src="/orders.js?v=2026-12-22.1" defer></script>
+<script src="/books.js?v=2026-12-22.1" defer></script>
 <script src="/tech.js?v=2026-10-26.2" defer></script>
 <script src="/viewer3d.js?v=2026-11-25.1" defer></script>
 <script src="/snap.js?v=2026-12-17.1" defer></script>
-<script src="/admin.js?v=2026-12-17.1" defer></script>
+<script src="/admin.js?v=2026-12-22.1" defer></script>
 </head>
 <body data-page="admin">
 <div id="d8-header"></div>

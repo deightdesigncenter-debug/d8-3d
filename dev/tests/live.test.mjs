@@ -29,7 +29,9 @@ ok(r.status === 200, "the assigned designer can poll the case");
 r = await cust(`/api/jobs/${id}/typing`, { method: "POST", body: { on: true } });
 ok(r.status === 200, "customer pings typing");
 r = await ktv(`/api/jobs/${id}/state`);
-ok(r.data.state.typing && r.data.state.typing.side === "client" && r.data.state.typing.name === "Lab Live", "staff sees the customer is typing, with the name");
+ok(r.data.state.typing && r.data.state.typing.side === "client" && r.data.state.typing.name === "Khách hàng", "the KTV sees the customer is typing, without the name");
+r = await owner(`/api/jobs/${id}/state`);
+ok(r.data.state.typing && r.data.state.typing.name === "Lab Live", "the owner sees who is typing");
 r = await cust(`/api/jobs/${id}/state`);
 ok(r.data.state.typing === null, "the customer does not see their own typing");
 

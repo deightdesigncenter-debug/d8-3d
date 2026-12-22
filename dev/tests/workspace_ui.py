@@ -1,5 +1,5 @@
 """Workspace UI: owner, designer and QC views, sidebar by permission, design -> QC -> deliver, price suggestion,
-payment confirmation, customer portal states. Screenshots go to the folder given as the first argument.
+the cost typed for the customer, customer portal states. Screenshots go to the folder given as the first argument.
 Run against: PAY=1 node dev/server.mjs public 8788 mat-khau-thu"""
 import sys, os, time, json
 from playwright.sync_api import sync_playwright
@@ -24,12 +24,6 @@ KTV, QC, CUST = f"ktv{stamp}@d8.example", f"qc{stamp}@d8.example", f"lab{stamp}@
 errors = []
 with sync_playwright() as p:
     b = p.chromium.launch()
-    # this suite also covers online payment, which is off by default: switch it on before any page loads /api/config
-    rq = p.request.new_context(base_url=B)
-    tok = rq.get("/__test/idtoken?email=d.eightdesigncenter%40gmail.com&name=D.EIGHT").text()
-    H = {"Content-Type": "application/json", "X-D8": "1"}
-    rq.post("/api/auth/google", data=json.dumps({"credential": tok}), headers=H)
-    rq.post("/api/settings", data=json.dumps({"onlinePay": True}), headers=H)
     def ctx(vp=None, mobile=False):
         c = b.new_context(viewport=vp or {"width": 1366, "height": 900}, is_mobile=mobile, has_touch=mobile, reduced_motion="reduce")
         c.route("**/*", block)
@@ -157,26 +151,15 @@ with sync_playwright() as p:
     ok("miễn phí đến khi khách duyệt" in op.inner_text("#revBox").lower() and "đã sửa 0 lần" in op.inner_text("#revBox").lower(), "case shows the default: revisions free until the customer approves")
     op.fill("#revFree", "3"); op.click("#revForm [type=submit]"); op.wait_for_timeout(900)
     ok("đã dùng 0 / 3" in op.inner_text("#revBox").lower() and "riêng ca này" in op.inner_text("#revBox").lower(), "owner gives this case 3 free revisions")
-    op.fill("#billPrice", "36"); op.select_option("#billPay", "due"); op.click("#billForm [type=submit]"); op.wait_for_timeout(1000)
-
-    # customer pays with PayPal (mock) -> confirming
+    # the cost the customer sees, typed by the owner on the case page
+    op.wait_for_selector("#jobFee form", timeout=10000)
+    op.fill("#jobFee input[id^=feeAmt]", "36"); op.fill("#jobFee input[id^=feePaid]", "6"); op.click("#jobFee [type=submit]"); op.wait_for_timeout(1000)
+    ok("khách đang thấy" in op.inner_text("#jobFee").lower(), "owner types the cost for the customer")
     cp.goto(B + "/portal#/case/" + JID); cp.reload(); cp.wait_for_timeout(1200)
-    ok(cp.query_selector('[data-pay="paypal"]') is not None, "customer sees pay buttons")
+    ok("US$36.00" in cp.inner_text(".pt-cost") and "US$30.00" in cp.inner_text(".pt-cost"), "customer: the cost and what is left")
+    ok(cp.query_selector("[data-pay], .pay-card, #claimForm") is None, "customer: no way to pay on the site")
     ok("crowns-design.html" in cp.inner_text("#view"), "customer sees the delivered file")
-    cp.click('[data-pay="paypal"]'); cp.wait_for_url("**/portal**#/case/**", timeout=10000)
-    # back from the payment page the case reloads: wait for the new state rather than a fixed time (it once took longer than 1.5 s)
-    try: cp.wait_for_function("document.querySelector('#view') && /payment being confirmed/i.test(document.querySelector('#view').innerText)", timeout=10000)
-    except Exception: pass
-    ok("payment being confirmed" in cp.inner_text("#view").lower(), "customer: payment being confirmed")
-    cp.screenshot(path=f"{OUT}/customer-confirming.png", full_page=True)
-    # owner confirms
-    op.reload(); op.wait_for_timeout(1500)
-    ok(op.query_selector("#payOk") is not None, "owner sees confirm button")
-    op.screenshot(path=f"{OUT}/owner-confirm.png", full_page=True)
-    op.click("#payOk"); op.wait_for_timeout(1000)
-    ok("đã nhận" in op.inner_text("#p-case").lower(), "owner confirmed")
-    cp.reload(); cp.wait_for_timeout(1200)
-    ok(cp.query_selector(".pay-card") is None and cp.query_selector(".dl .pay-paid") is not None, "customer sees paid")
+    cp.screenshot(path=f"{OUT}/customer-cost.png", full_page=True)
     t = cp.inner_text("#view")
     ok("Minh KTV" not in t and KTV not in t and "Tiếp xúc 15" not in t, "customer never sees staff names or QC notes")
 
@@ -196,7 +179,6 @@ with sync_playwright() as p:
     mp.goto(B + "/admin#staff"); mp.wait_for_timeout(1200)
     over = mp.evaluate("document.documentElement.scrollWidth")
     ok(over <= 390, "mobile staff page has no horizontal overflow (" + str(over) + ")")
-    rq.post("/api/settings", data=json.dumps({"onlinePay": False}), headers=H)
     b.close()
 for e in errors: print("ERR", e)
 ok(not errors, "no page errors")

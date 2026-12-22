@@ -35,7 +35,7 @@ r = await k("/api/settings", { method: "POST", body: { siteHost: "localhost" } }
 ok(r.status === 403, "a KTV cannot set it");
 r = await owner("/api/settings", { method: "POST", body: { siteHost: " LocalHost " } });
 ok(r.status === 200 && r.data.settings.siteHost === "localhost", "the owner sets the address in use (cleaned)");
-ok(r.data.settings.onlinePay === false || r.data.settings.onlinePay === true, "other settings kept");
+ok(typeof r.data.settings.autoTrial === "boolean", "other settings kept");
 
 // ---------- every other address sends pages and links to it
 r = await get("d8-3d.pages.dev", "/privacy?x=1");

@@ -125,7 +125,7 @@ ok(r.status === 200 && r.data.pay_first === true, "the customer record says pay 
 r = await key(`/api/customers/${cid}`);
 ok(r.data.customer.pay_first === true, "the customer record shows it");
 r = await A("/api/my/orders/" + oid);
-ok(r.data.order.locked === true && r.data.order.due === 40 && r.data.order.currency === "USD" && r.data.order.files.length === 1, "unpaid: locked, 40 USD due, the file still listed");
+ok(r.data.order.locked === true && !("due" in r.data.order) && !("currency" in r.data.order) && r.data.order.files.length === 1, "unpaid: locked, no amount shown, the file still listed");
 res = await get(A, `/api/my/orders/${oid}/files/SentFinal1`);
 ok(res.status === 402, "unpaid: the download waits for payment (" + res.status + ")");
 r = await key("/api/orders/" + oid);
@@ -165,20 +165,20 @@ ok(r.status === 200 && r.data.order.case === jid, "the account that sent the cas
 r = await A("/api/jobs/" + jid);
 const sent = (r.data.job || {}).sent || [];
 ok(r.status === 200 && sent.length === 1 && sent[0].url === `/api/my/orders/${poid}/files/CaseFinal1` && !("orderId" in r.data.job), "the case shows the sent file (the order id stays internal)");
-ok(r.data.job.sentLocked === false, "the case is not locked (no payment asked)");
+ok(r.data.job.sentLocked === false, "the case is not locked (its order has no amount yet)");
 res = await get(A, sent[0].url);
 ok(res.status === 200 && Buffer.compare(await bytes(res), stl3) === 0, "the customer downloads it from the case");
 res = await get(stranger, sent[0].url);
 ok(res.status === 404, "another customer cannot (" + res.status + ")");
-// pay first + the case waits for payment: locked
-await sql("UPDATE jobs SET doc = json_set(doc, '$.pay', 'due'), ver = ver + 1 WHERE id = ?", [jid]);
+// pay first + the case's order is not covered in the order book: locked
+await sql("UPDATE orders SET total = 20, subtotal = 20, paid = 0 WHERE id = ?", [poid]);
 r = await A("/api/jobs/" + jid);
-ok(r.data.job.sentLocked === true, "case waiting for payment: the sent files are locked");
+ok(r.data.job.sentLocked === true && !JSON.stringify(r.data.job).includes('"total"'), "the case's order is unpaid: the sent files are locked, no amount shown");
 res = await get(A, sent[0].url);
-ok(res.status === 402, "case waiting for payment: the download waits (" + res.status + ")");
-await sql("UPDATE jobs SET doc = json_set(doc, '$.pay', 'paid'), ver = ver + 1 WHERE id = ?", [jid]);
+ok(res.status === 402, "unpaid: the download waits (" + res.status + ")");
+await sql("UPDATE orders SET paid = 20 WHERE id = ?", [poid]);
 res = await get(A, sent[0].url);
-ok(res.status === 200, "case paid: the file downloads");
+ok(res.status === 200, "covered in the order book: the file downloads");
 
 // ---------- pay first off again, a cancelled order disappears
 r = await key(`/api/customers/${cid}/payfirst`, { method: "POST", body: { on: false } });

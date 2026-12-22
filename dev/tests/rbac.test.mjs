@@ -5,7 +5,7 @@ import { B, PW, ok, done, signin, follow, uniq } from "./lib.mjs";
 const OWNER = "d.eightdesigncenter@gmail.com";
 const owner = await signin(OWNER, "D.EIGHT");
 // these checks need online payment and the automatic free trial, both off by default
-await owner("/api/settings", { method: "POST", body: { onlinePay: true, autoTrial: true } });
+await owner("/api/settings", { method: "POST", body: { autoTrial: true } });
 const designerEmail = uniq("ktv") + "@d8.example", qcEmail = uniq("qc") + "@d8.example", leadEmail = uniq("lead") + "@d8.example";
 const custEmail = uniq("lab") + "@lab.example";
 const cust = await signin(custEmail, "Lab Customer");
@@ -149,35 +149,16 @@ ok(r.status === 403, "customer cannot read prices (" + r.status + ")");
 r = await owner("/api/prices/" + encodeURIComponent(custEmail), { method: "POST", body: { reset: true } });
 ok(r.status === 200 && !r.data.custom, "customer list reset to default");
 
-// ---------- payments wait for D.EIGHT
+// ---------- the money of a case: staff with billing only (nothing is paid on the site since 2026-12-22)
 const j2 = (await cust("/api/my/jobs", { method: "POST", body: { title: "Case 502", service: "Crown & bridge" } })).data.job;
-const j3 = (await cust("/api/my/jobs", { method: "POST", body: { title: "Case 503", service: "Crown & bridge" } })).data.job;
-await owner(`/api/jobs/${j3.id}/billing`, { method: "POST", body: { price: 40, pay: "due", trial: false } });
-r = await cust(`/api/jobs/${j3.id}/pay`, { method: "POST", body: { via: "paypal" } });
-await follow(r.data.url);
-r = await cust(`/api/jobs/${j3.id}/pay/check`, { method: "POST" });
-ok(r.data.paid === false && r.data.sent === true && r.data.job.pay === "check" && r.data.job.amount === 40, "PayPal payment waits for confirmation");
-r = await cust(`/api/jobs/${j3.id}/pay`, { method: "POST", body: { via: "stripe" } });
-ok(r.data.sent === true && !r.data.url, "no second checkout while confirming");
-r = await lead(`/api/jobs/${j3.id}/pay/confirm`, { method: "POST", body: { ok: true } });
-ok(r.status === 403, "lead without billing cannot confirm");
-r = await owner(`/api/jobs/${j3.id}`);
-ok(r.data.job.pay === "check" && r.data.job.paid.via === "paypal" && r.data.job.paid.ref.startsWith("CAP"), "owner sees the reported payment");
-r = await owner(`/api/jobs/${j3.id}/pay/confirm`, { method: "POST", body: { ok: true } });
-ok(r.status === 200 && r.data.job.pay === "paid" && r.data.job.paid.confirmed && r.data.job.paid.confirmedBy === OWNER, "owner confirms the payment");
-r = await cust(`/api/jobs/${j3.id}`);
-ok(r.data.job.pay === "paid" && r.data.job.paid.confirmed && !("confirmedBy" in r.data.job.paid) && r.data.job.thread.some((m) => m.text === "pay:paid:paypal"), "customer sees it paid");
-
-// customer reports a bank transfer, owner says it did not arrive, then it arrives
-await owner(`/api/jobs/${j2.id}/billing`, { method: "POST", body: { price: 25, pay: "due", trial: false } });
-r = await cust(`/api/jobs/${j2.id}/pay/claim`, { method: "POST", body: { note: "" } });
-ok(r.status === 400, "claim needs a reference");
-r = await cust(`/api/jobs/${j2.id}/pay/claim`, { method: "POST", body: { note: "Payoneer 19/10 ref 777" } });
-ok(r.status === 200 && r.data.job.pay === "check", "customer reports a transfer");
-r = await owner(`/api/jobs/${j2.id}/pay/confirm`, { method: "POST", body: { ok: false } });
-ok(r.status === 200 && r.data.job.pay === "due" && !r.data.job.paid, "owner: not received, back to due");
+r = await lead(`/api/jobs/${j2.id}/billing`, { method: "POST", body: { price: 25, pay: "due", trial: false } });
+ok(r.status === 403, "lead without billing cannot set the price");
+r = await owner(`/api/jobs/${j2.id}/billing`, { method: "POST", body: { price: 25, pay: "due", trial: false } });
+ok(r.data.job.pay === "due" && r.data.job.price === 25, "owner sets the price");
+r = await lead(`/api/jobs/${j2.id}/pay/confirm`, { method: "POST", body: { ok: true } });
+ok(r.status === 403, "lead without billing cannot confirm money");
 r = await owner(`/api/jobs/${j2.id}/billing`, { method: "POST", body: { price: 25, pay: "paid", trial: false } });
-ok(r.data.job.pay === "paid" && r.data.job.paid.via === "manual" && r.data.job.paid.confirmed, "owner records a payment by hand");
+ok(r.data.job.pay === "paid" && r.data.job.paid.via === "manual" && r.data.job.paid.confirmed && r.data.job.paid.confirmedBy === OWNER, "owner records a payment by hand");
 
 // ---------- removing a staff member takes effect
 r = await owner("/api/staff/" + encodeURIComponent(designerEmail), { method: "DELETE" });
@@ -194,5 +175,5 @@ ok(r.status === 200, "password acts as owner");
 r = await fetch(B + "/api/ping", { headers: { "X-Upload-Key": "wrong" } });
 ok(r.status === 401, "wrong password rejected");
 
-await owner("/api/settings", { method: "POST", body: { onlinePay: false, autoTrial: false } });
+await owner("/api/settings", { method: "POST", body: { autoTrial: false } });
 done();
