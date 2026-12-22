@@ -73,7 +73,7 @@ with sync_playwright() as p:
     shot(kp, "ktv-1-review")
 
     # ---------- changes, then approval, then the final files
-    cp.wait_for_selector("#approve", timeout=20000); cp.click('[data-opens="chForm"]'); cp.fill("#chText", "Make 11 longer by 0.5 mm"); shot(cp, "cust-2-review"); cp.click("#chForm [type=submit]")
+    cp.wait_for_selector("#approve", timeout=20000); ok("We're working on this case" not in cp.inner_text("#view"), "a design waiting for the customer is not announced as being worked on"); cp.click('[data-opens="chForm"]'); cp.fill("#chText", "Make 11 longer by 0.5 mm"); shot(cp, "cust-2-review"); cp.click("#chForm [type=submit]")
     cp.wait_for_function("!document.getElementById('approve')", timeout=15000); cp.wait_for_timeout(300)
     ok("Changes requested" in T(cp, ".pt-log") and "Make 11 longer" in T(cp, "#caseNotes"), "change request sent, in the notes and the history")
     kp.wait_for_function("document.querySelector('#p-case .pt-alert') && document.querySelector('#p-case').textContent.includes('Khách yêu cầu chỉnh sửa')", timeout=20000)

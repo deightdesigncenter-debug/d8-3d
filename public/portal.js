@@ -383,7 +383,7 @@
     if (st === "needs_info") alerts.push(`<div class="pt-alert warn">${ICON.warn}<div>${esc(T("p.c.needs"))}</div></div>`);
     if (st === "cancelled") alerts.push(`<div class="pt-alert mute">${ICON.info}<div>${esc(T("p.c.cancelled"))}</div></div>`);
     if (st === "delivered") alerts.push(`<div class="pt-alert ok">${ICON.check}<div>${esc(T("p.c.delivered"))}</div></div>`);
-    if (j.assigned && ["in_design", "review", "approved"].includes(st)) alerts.push(`<div class="pt-alert">${ICON.info}<div>${esc(T("p.c.assigned"))}</div></div>`);
+    if (j.assigned && st === "in_design") alerts.push(`<div class="pt-alert mute">${ICON.info}<div>${esc(T("p.c.assigned"))}</div></div>`);
     if (st === "approved") alerts.push(`<div class="pt-alert ok">${ICON.check}<div>${esc(T("p.c.approvedOn").replace("{d}", D8.fmtDate(j.approvedAt || j.updated, true)))}</div></div>`);
 
     // the 3D preview is shown inside the case as well as a link to open it on its own

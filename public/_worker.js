@@ -3256,7 +3256,7 @@ async function handleBook(request, env, url, who) {
     }
     if (who.can("cases.qc")) add("qc", "đơn chờ QC", "#orders?status=qc", "SELECT COUNT(*) AS n FROM orders WHERE status = 'qc' AND (qc = ? OR qc = '')", me);
     if (who.can("cases.assign") && !techOnly(who)) add("free", "đơn chưa giao KTV", "#orders?designer=none&status=open", `SELECT COUNT(*) AS n FROM orders WHERE designer = '' AND ${OPEN}`);
-    if ((who.can("cases.deliver") || who.can("cases.status")) && !techOnly(who)) add("ready","đơn đã qua QC / bác sĩ đã duyệt, chờ giao", "#orders?status=ready,approved", "SELECT COUNT(*) AS n FROM orders WHERE status IN ('ready', 'approved')");
+    if ((who.can("cases.deliver") || who.can("cases.status")) && !techOnly(who)) add("ready","đơn đã qua QC / khách đã duyệt, chờ giao", "#orders?status=ready,approved", "SELECT COUNT(*) AS n FROM orders WHERE status IN ('ready', 'approved')");
     const sc = orderScope(who);
     // the notes: answers of the customer for the KTV (and whoever runs the cases), notes waiting to be released, cases with only a link
     if (who.can("cases.design") && me) add("approved", "đơn khách đã duyệt, cần gửi file hoàn chỉnh", "#orders?designer=me&status=approved", "SELECT COUNT(*) AS n FROM orders WHERE designer = ? AND status = 'approved'", me);
