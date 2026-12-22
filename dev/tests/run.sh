@@ -102,6 +102,13 @@ run sent-r2   node dev/tests/sent.test.mjs
 run filecopy-ui python3 dev/tests/filecopy_ui.py "$OUT/filecopy"
 stop
 
+# the whole way of a case (owner's request 2026-12-22), with the site's own default: cases go to a KTV by themselves
+start R2=1 AUTO=1
+run flow      node dev/tests/flow.test.mjs
+run flow-ui   python3 dev/tests/flow_ui.py "$OUT/flow" light
+run flow-ui-dark python3 dev/tests/flow_ui.py "$OUT/flow-dark" dark
+stop
+
 # the R2 secrets are set: the Worker signs the upload URLs for the parts (the browser then PUTs to R2)
 start R2=1 R2_KEYS=1
 run presign-r2 env R2_KEYS=1 node dev/tests/presign.test.mjs

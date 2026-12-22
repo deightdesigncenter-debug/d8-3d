@@ -47,8 +47,8 @@ r = await other(`/api/jobs/${id}/files/presign`, { method: "POST", body: { fid, 
 ok(r.status === 404, "another customer cannot ask for URLs on this case");
 r = await cust(`/api/jobs/${id}/files/presign`, { method: "POST", body: { fid, sizes: [CHUNK + 1] } });
 ok(r.status === 400, "a part bigger than 20 MB is refused");
-r = await cust(`/api/jobs/${id}/files/presign`, { method: "POST", body: { fid, sizes: new Array(16).fill(1000) } });
-ok(r.status === 400, "more than 15 parts is refused");
+r = await cust(`/api/jobs/${id}/files/presign`, { method: "POST", body: { fid, sizes: new Array(46).fill(1000) } });
+ok(r.status === 400, "more than 45 parts (900 MB) is refused");
 r = await cust(`/api/jobs/${id}/files/presign`, { method: "POST", body: { fid: "bad", sizes } });
 ok(r.status === 400, "a bad file id is refused");
 r = await owner(`/api/jobs/${id}/status`, { method: "POST", body: { status: "delivered" } });

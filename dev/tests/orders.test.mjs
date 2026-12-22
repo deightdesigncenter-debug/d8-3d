@@ -164,7 +164,7 @@ await act(ktv, o1.id, "submit");
 r = await act(qc, o1.id, "pass", "OK");
 ok(r.data.order.status === "ready", "QC passes");
 r = await act(ktv, o1.id, "deliver");
-ok(r.status === 403, "KTV cannot deliver without permission");
+ok(r.status === 409, "KTV cannot hand over an order before a final file is out");
 r = await act(owner, o1.id, "deliver");
 ok(r.data.order.status === "delivered" && r.data.order.dday, "owner delivers (" + r.data.order.dday + ")");
 

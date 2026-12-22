@@ -1,6 +1,6 @@
-// Live case chat (every 2–3 s): the state poll, "is typing" for the other side only, and who may use it.
-// Runs in the main block of run.sh (D1 on).
-import { B, ok, done, signin, uniq } from "./lib.mjs";
+// An open case page asks every few seconds whether the case changed (/state). No chat and no "is typing" any more (owner's
+// request 2026-12-22): the old addresses answer 410. Runs in the main block of run.sh (D1 on).
+import { ok, done, signin, uniq } from "./lib.mjs";
 
 const owner = await signin("d.eightdesigncenter@gmail.com", "Danny Do");
 const KTV = uniq("live") + "@d8.example";
@@ -19,38 +19,25 @@ r = await cust(`/api/jobs/${id}`);
 ok(r.data.job.assigned === true && !("designer" in r.data.job), "customer sees that the case is assigned, not who");
 
 r = await cust(`/api/jobs/${id}/state`);
-ok(r.status === 200 && r.data.state.typing === null && typeof r.data.state.updated === "number", "customer's state poll: version, nobody typing");
+ok(r.status === 200 && Object.keys(r.data.state).join() === "updated" && typeof r.data.state.updated === "number", "customer's state poll: the version, nothing about the team");
 const v0 = r.data.state.updated;
 r = await other(`/api/jobs/${id}/state`);
 ok(r.status === 404, "another customer cannot poll this case");
 r = await ktv(`/api/jobs/${id}/state`);
-ok(r.status === 200, "the assigned designer can poll the case");
+ok(r.status === 200 && r.data.state.updated === v0, "the assigned designer can poll the case");
 
-r = await cust(`/api/jobs/${id}/typing`, { method: "POST", body: { on: true } });
-ok(r.status === 200, "customer pings typing");
-r = await ktv(`/api/jobs/${id}/state`);
-ok(r.data.state.typing && r.data.state.typing.side === "client" && r.data.state.typing.name === "Khách hàng", "the KTV sees the customer is typing, without the name");
-r = await owner(`/api/jobs/${id}/state`);
-ok(r.data.state.typing && r.data.state.typing.name === "Lab Live", "the owner sees who is typing");
+for (const [who, l] of [[cust, "customer"], [ktv, "KTV"], [owner, "owner"]]) for (const p of ["messages", "typing", "suggest"]) {
+  r = await who(`/api/jobs/${id}/${p}`, { method: "POST", body: { text: "hello", on: true } });
+  ok(r.status === 410 && r.data.error, `${l}: /${p} is closed`);
+}
 r = await cust(`/api/jobs/${id}/state`);
-ok(r.data.state.typing === null, "the customer does not see their own typing");
+ok(r.data.state.updated === v0, "none of these changed the case");
 
-r = await ktv(`/api/jobs/${id}/typing`, { method: "POST", body: { on: true } });
-ok(r.status === 403, "a designer who only reads the chat cannot send a typing ping");
-
-r = await owner(`/api/jobs/${id}/typing`, { method: "POST", body: { on: true } });
-ok(r.status === 200, "admin pings typing");
+const oid = (await owner(`/api/jobs/${id}`)).data.job.orderId;
+r = await ktv(`/api/orders/${oid}/notes`, { method: "POST", body: { vi: "Đã nhận đủ file", en: "All files received", kind: "info" } });
 r = await cust(`/api/jobs/${id}/state`);
-ok(r.data.state.typing && r.data.state.typing.side === "admin" && r.data.state.typing.name === "D.EIGHT", "customer sees D.EIGHT typing (no individual staff name)");
-
-r = await owner(`/api/jobs/${id}/messages`, { method: "POST", body: { text: "Hello from D.EIGHT" } });
-ok(r.status === 200, "admin sends a message");
-r = await cust(`/api/jobs/${id}/state`);
-ok(r.data.state.typing === null && r.data.state.updated > v0, "after the message: no typing, version moved");
-
-r = await cust(`/api/jobs/${id}/typing`, { method: "POST", body: { on: false } });
-ok(r.status === 200, "customer stops typing");
-r = await ktv(`/api/jobs/${id}`);
-ok(r.data.job.thread.some((m) => m.text === "Hello from D.EIGHT"), "the message is in the case");
+ok(r.data.state.updated > v0, "a note moves the version: the customer's open page redraws");
+r = await cust(`/api/jobs/${id}`);
+ok(r.data.job.updates.some((n) => n.en === "All files received"), "and the note is on the case");
 
 done();

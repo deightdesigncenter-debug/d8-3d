@@ -211,7 +211,7 @@ const FILES = {
   async put(k, v) { if (NET_MS) await net(); r2.set(k, await toBuffer(v)); return {}; },
   async get(k) { if (NET_MS) await net(); const b = r2.get(k); return b ? { body: new Response(b).body } : null; },
   async head(k) { if (NET_MS) await net(); return r2.has(k) ? { key: k, size: r2.get(k).length } : null; },
-  async delete(k) { r2.delete(k); },
+  async delete(k) { for (const x of Array.isArray(k) ? k : [k]) r2.delete(x); }, // (like R2: one key or up to 1,000)
 };
 // ---- PayPal / Stripe mocks: PAY=1 (both), PAY=paypal or PAY=stripe (one provider)
 const PAY = process.env.PAY || "";
@@ -293,7 +293,12 @@ const env = { CASES: KV, ASSETS, UPLOAD_PASSWORD: PASSWORD, GOOGLE_CLIENT_ID: TE
   // R2_KEYS=1: the R2 API token secrets are set (test values), so the Worker signs upload URLs for the parts
   ...(process.env.R2_KEYS ? { R2_ACCESS_KEY_ID: "test-access-key", R2_SECRET_ACCESS_KEY: "test-secret-key", R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef" } : {}) };
 
+// Cases go to a KTV by themselves on the real site (Settings, autoAssign). Here that starts switched off, so the suites that
+// assign by hand are not disturbed; AUTO=1 (flow.test.mjs) starts with the site's own default.
+if (!process.env.AUTO) store.set("cfg:settings", { buf: Buffer.from(JSON.stringify({ autoAssign: false })), metadata: null, t: Date.now() - 120000 });
+
 http.createServer(async (req, res) => {
+  if (req.url === "/__test/r2") { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify([...r2.keys()])); return; } // test hook: what is in the bucket
   if (req.url === "/__test/exec" && req.method === "POST") { // test hook: change one row to set up a state (local emulator only)
     const chunks = []; for await (const c of req) chunks.push(c);
     try { const b = JSON.parse(Buffer.concat(chunks).toString() || "{}"); const r = sdb.prepare(b.sql).run(...(b.params || [])); sendJson(res, 200, { changes: Number(r.changes) }); }

@@ -81,13 +81,12 @@ row = (await C("/api/my/jobs")).data.items.find((x) => x.id === job.id);
 ok(row.asks === 1 && !("oid" in row), "the case list says an answer is needed");
 
 // ---------- the KTV works with the customer's code, not their name or contacts
-await C(`/api/jobs/${job.id}/messages`, { method: "POST", body: { text: "A2 please" } });
 for (const p of ["/api/orders", "/api/orders/" + o.id, "/api/orders/dash", "/api/admin/jobs", "/api/jobs/" + job.id, "/api/orders/" + jv.orderId, "/api/tech/" + encodeURIComponent(K1), "/api/todo"]) {
   const t = await (await fetch(B + p, { headers: ktv.headers })).text();
-  ok(!/Hidden Smile|hiddensmile|555 0177|Front Desk/.test(t), "KTV: no customer name, clinic, email or phone in " + p.replace(K1, "<self>"));
+  ok(!/Hidden Smile|hiddensmile|555 0177|Front Desk|Dr Note/.test(t), "KTV: no customer name, clinic, doctor, email or phone in " + p.replace(K1, "<self>"));
 }
 r = await ktv("/api/orders/" + o.id);
-ok(r.data.order.customer_code === cust.code && r.data.order.doctor === "Dr Note" && r.data.order.patient === "Note Patient", "KTV: the customer's code, doctor and patient are there for the work");
+ok(r.data.order.customer_code === cust.code && r.data.order.doctor === "" && r.data.order.patient === "Note Patient", "KTV: the customer's code and the patient are there for the work, the doctor's name is not");
 r = await ktv("/api/orders?q=" + cust.code.toLowerCase()); ok(r.data.items.some((x) => x.id === o.id), "KTV finds the orders by customer code");
 r = await ktv("/api/orders?q=front@hiddensmile"); ok(!r.data.items.length, "KTV cannot look a customer up by email");
 r = await key("/api/orders/" + o.id); ok(r.data.order.customer_name === "Hidden Smile Dental", "the owner still sees the name");

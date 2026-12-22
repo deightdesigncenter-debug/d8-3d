@@ -75,18 +75,18 @@ check(r.every((x) => x.status === 200), "each KTV downloads the scans of their c
 r = await KTV[0].call(`/api/jobs/${mine(KTV[0])[0].id}/stage`, { method: "POST", body: { action: "submit" } });
 check(r.status === 409, "sending to QC without a design file is refused");
 
-// the same case touched by three people at once: KTV attaches a design, customer writes, owner leaves a team note
+// the same case touched by three people at once: KTV attaches a design, customer adds a file, owner leaves a team note
 const hot = jobs[0], hotKtv = KTV[0];
 const hotFid = rid(), hotBody = "solid hot\nendsolid\n";
 await fetch(`${B}/api/jobs/${hot.id}/files/${hotFid}/0`, { method: "PUT", headers: { ...hotKtv.call.headers, "Content-Type": "application/octet-stream" }, body: hotBody });
 const [u1, m1, n1] = await Promise.all([
   hotKtv.call(`/api/jobs/${hot.id}/files`, { method: "POST", body: { files: [{ fid: hotFid, name: "ca1-design-v1.stl", size: hotBody.length, stored: hotBody.length, parts: 1 }], kind: "design" } }),
-  labs[0](`/api/jobs/${hot.id}/messages`, { method: "POST", body: { text: "Please make 11 a bit longer." } }),
+  upload(labs[0], hot.id, "11 a bit longer.stl"),
   owner(`/api/jobs/${hot.id}/team`, { method: "POST", body: { text: "Ưu tiên ca này" } }),
 ]);
 r = await owner("/api/jobs/" + hot.id);
 const hj = r.data.job;
-const kept = { file: (hj.files || []).some((f) => f.fid === hotFid), msg: (hj.thread || []).some((m) => /a bit longer/.test(m.text || "")), note: (hj.team || []).some((n) => /Ưu tiên/.test(n.text || "")) };
+const kept = { file: (hj.files || []).some((f) => f.fid === hotFid), msg: (hj.files || []).some((f) => /a bit longer/.test(f.name)), note: (hj.team || []).some((n) => /Ưu tiên/.test(n.text || "")) };
 check(u1.status === 200 && m1.status === 200 && n1.status === 200, "three people saving the same case at once all get OK", [u1.status, m1.status, n1.status].join(","));
 check(kept.file && kept.msg && kept.note, "nothing is lost when three people save the same case at once", JSON.stringify(kept));
 // a customer attaching two scans to one case at the same time (two browser tabs, or two quick uploads)
@@ -212,7 +212,7 @@ check(r.every((x) => x.status === 200 && x.data.order.status === "ready"), "QC p
 r = await Promise.all(ords.map((o) => act(owner, o.id, "deliver")));
 check(r.every((x) => x.status === 200 && x.data.order.status === "delivered"), "owner delivers all the orders at once", statusLine(r));
 r = await act(KTV[0].call, kOrders(KTV[0])[0].id, "deliver");
-check(r.status === 403, "a KTV cannot deliver");
+check(r.status === 409, "a KTV cannot hand over an order with nothing sent to the customer");
 const mo = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 7);
 r = await Promise.all(KTV.map((k) => k.call(`/api/tech/${encodeURIComponent(k.email)}?month=${mo}`)));
 check(r.every((x, n) => x.status === 200 && x.data.orders.filter((o) => ords.some((y) => y.id === o.id)).length === kOrders(KTV[n]).length
@@ -232,18 +232,18 @@ await sleep(1100);
 await ownerVN(`/api/jobs/${far.id}/assign`, { method: "POST", body: { designer: KTV[2].email, qcBy: QCE } });
 await ktvVN("/api/jobs/" + far.id);                     // the KTV opens the case in Vietnam
 await sleep(1100);
-r = await labUS(`/api/jobs/${far.id}/messages`, { method: "POST", body: { text: "Change: make 36 an onlay instead." } });
-check(r.status === 200, "customer in the USA writes on the case");
+r = await upload(labUS, far.id, "36 onlay instead.stl");
+check(r.status === 200, "customer in the USA adds a file to the case");
 await sleep(1100);
 r = await ktvVN("/api/jobs/" + far.id);
-check((r.data.job.thread || []).some((m) => /onlay/.test(m.text || "")), "KTV in Vietnam sees the customer's new message at once", "the case still shows the old copy");
+check((r.data.job.files || []).some((f) => /onlay/.test(f.name)), "KTV in Vietnam sees the customer's new file at once", "the case still shows the old copy");
 await sleep(1100);
 const fu = await upload(ktvVN, far.id, "ca-xa.stl", "design");
 await sleep(1100);
 await ktvVN(`/api/jobs/${far.id}/stage`, { method: "POST", body: { action: "submit" } });
 await sleep(1100);
 r = await owner("/api/jobs/" + far.id);            // no location: what is really stored
-check((r.data.job.thread || []).some((m) => /onlay/.test(m.text || "")), "the customer's message is still on the case after the KTV works on it", "the KTV's save wrote over it");
+check((r.data.job.files || []).some((f) => /onlay/.test(f.name)), "the customer's file is still on the case after the KTV works on it", "the KTV's save wrote over it");
 r = await qcVN("/api/jobs/" + far.id);
 check(r.data.job.stage === "qc" && r.data.job.files.some((f) => f.fid === fu.fid), "QC in Vietnam sees the KTV's file and the case waiting");
 

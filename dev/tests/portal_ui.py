@@ -1,5 +1,5 @@
 """Customer portal end to end (desktop and phone): sign in, new case with files and Rx, pre-send checks,
-messages, staff reply + 3D link (admin password), approve, download, profile, list. Fails on any page error."""
+no chat any more, 3D link (admin password), change request, approve, download, profile, list. Fails on any page error."""
 import sys, os, json, hashlib, time, re
 from playwright.sync_api import sync_playwright
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -48,9 +48,7 @@ with sync_playwright() as p:
         pg.wait_for_function("location.hash.startsWith('#/case/')", timeout=60000); pg.wait_for_timeout(900)
         jid = pg.evaluate("location.hash.split('/')[2]")
         ok(jid.startswith("D8-"), name + ": case created " + jid)
-        ok(pg.locator("#typingLine").count() == 1 and not pg.locator("#typingLine").is_visible(), name + ": typing line present, hidden while nobody types")
-        pg.wait_for_timeout(2700)  # one live poll (every 2.5 s) has run
-        ok(pg.locator("#typingLine").count() == 1 and not pg.locator("#typingLine").is_visible(), name + ": still hidden after a live poll")
+        ok(pg.locator("#chatBub, #chatPanel, #composer").count() == 0 and pg.locator("#caseNotes").count() == 1, name + ": no chat, a box for the notes of D.EIGHT")
         pg.screenshot(path=f"{OUT}/{name}-case.png", full_page=True)
         # with the order book (D1) the case gets an order code yy/mm/dd/xx, shown to the customer instead of D8-…
         oc = pg.evaluate("D8.api('/api/jobs/' + location.hash.split('/')[2]).then((r) => r.job.order || '')")
@@ -58,37 +56,23 @@ with sync_playwright() as p:
             ok(re.match(r"^\d{8,9}$", oc) is not None, name + ": order code " + oc)
             ok(oc in pg.inner_text(".pt-band"), name + ": order code in the case header")
         ok(pg.eval_on_selector_all(".files li", "e=>e.length") >= 2, name + ": files attached")
-        # the case chat is a round button in the corner: a click opens the thread in a panel that fits the screen
-        pg.click("#chatBub"); pg.wait_for_timeout(350)
-        bx = pg.query_selector("#chatPanel").bounding_box()
-        ok(pg.is_visible("#chatPanel") and not pg.is_visible("#chatBub") and bx["x"] >= 0 and bx["x"] + bx["width"] <= vp["width"] + 0.5
-           and bx["y"] >= 0 and bx["y"] + bx["height"] <= vp["height"] + 0.5, name + ": the chat opens from the button and fits the screen")
-        pg.screenshot(path=f"{OUT}/{name}-chat-open.png")
-        pg.fill("#composer", "Hi, please keep the screw access palatal on 12 and 22."); pg.click("#sendMsg"); pg.wait_for_timeout(700)
-        ok("screw access palatal on 12" in pg.inner_text("#thread"), name + ": message sent")
-        # D.EIGHT replies and posts a 3D link (admin password)
         H = {"X-Upload-Key": PW, "Content-Type": "application/json", "X-D8": "1"}
         api = ctx.request
-        pg.keyboard.press("Escape"); pg.wait_for_timeout(300)
-        ok(not pg.is_visible("#chatPanel") and pg.is_visible("#chatBub") and pg.evaluate("document.activeElement && document.activeElement.id") == "chatBub",
-           name + ": Escape closes the chat and gives focus back to the button")
-        rep = api.post(B + f"/api/jobs/{jid}/messages", headers=H, data=json.dumps({"text": "Thanks, noted."}))
-        # closed, so the staff reply waits on the button: one unread, and the button pops (a live poll brings it in)
-        try:
-            pg.wait_for_function("document.getElementById('chatN') && !document.getElementById('chatN').hidden", timeout=15000)
-        except Exception:
-            print("DIAG reply status", rep.status, "thread", pg.evaluate("D8.api('/api/jobs/' + location.hash.split('/')[2]).then((r) => r.job.thread.map((m) => [m.by, m.at, m.text.slice(0, 30)]))"))
-            print("DIAG seen", pg.evaluate("localStorage.getItem('d8-chat-seen')"), "hidden", pg.evaluate("document.hidden"), "composer", pg.evaluate("document.getElementById('composer') && document.getElementById('composer').value"))
-            print("DIAG badge", pg.evaluate("document.getElementById('chatN') && document.getElementById('chatN').outerHTML"), "bubble", pg.evaluate("document.getElementById('chatBub') && document.getElementById('chatBub').outerHTML.slice(0, 160)"))
-        ok(pg.inner_text("#chatN") == "1" and "pop" in (pg.get_attribute("#chatBub", "class") or ""), name + ": a staff reply shows as one unread and the button pops")
-        pg.screenshot(path=f"{OUT}/{name}-chat-bubble.png")
-        pg.click("#chatBub"); pg.wait_for_timeout(350)
-        ok("Thanks, noted." in pg.inner_text("#thread") and not pg.is_visible("#chatN"), name + ": opening the chat shows the reply and clears the count")
-        pg.keyboard.press("Escape"); pg.wait_for_timeout(300)
         r = api.post(B + "/api/upload", headers={"X-Upload-Key": PW, "X-D8": "1", "X-Case-Label": "Upper v1", "X-Expire-Days": "14", "Content-Type": "application/octet-stream"}, data=open(F["html"], "rb").read())
         link = r.json(); ok(r.status == 201, name + ": 3D link created")
         r = api.post(B + f"/api/jobs/{jid}/previews", headers=H, data=json.dumps({"linkId": link["id"]}))
         ok(r.status == 200 and r.json()["job"]["status"] == "review", name + ": case in review")
+        # the customer asks for changes on the page (no chat): back in design, their words on the case, then a new version comes
+        pg.goto(B + f"/portal#/case/{jid}"); pg.reload(); pg.wait_for_selector("#approve", timeout=15000)
+        pg.click('[data-opens="chForm"]'); pg.fill("#chText", "Please keep the screw access palatal on 12 and 22.")
+        pg.wait_for_timeout(7000)
+        ok(pg.input_value("#chText").startswith("Please keep"), name + ": the page does not wipe what is being written")
+        pg.screenshot(path=f"{OUT}/{name}-change.png", full_page=True)
+        pg.click("#chForm [type=submit]"); pg.wait_for_function("!document.getElementById('approve')", timeout=15000); pg.wait_for_timeout(400)
+        ok("in design" in pg.inner_text(".pt-band .st").lower() and "screw access palatal on 12" in pg.inner_text("#view"), name + ": change request sent, the case is back in design")
+        r = api.post(B + "/api/upload", headers={"X-Upload-Key": PW, "X-D8": "1", "X-Case-Label": "Upper v2", "X-Expire-Days": "14", "Content-Type": "application/octet-stream"}, data=open(F["html"], "rb").read())
+        r = api.post(B + f"/api/jobs/{jid}/previews", headers=H, data=json.dumps({"linkId": r.json()["id"], "trust": True}))
+        ok(r.status == 200 and r.json()["job"]["status"] == "review", name + ": the new version is up for review")
         # the bell and a red dot tell the customer what needs them
         pg.goto(B + "/portal#/"); pg.wait_for_timeout(1200)
         ok(pg.is_visible(".sh-bell-n"), name + ": bell shows a count")

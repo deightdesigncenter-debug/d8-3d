@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700&family=Noto+Serif+Display:wdth,wght@75..85,300..400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/brand.css?v=2026-12-05.1">
-<link rel="stylesheet" href="/case.css?v=2026-12-22.1">
+<link rel="stylesheet" href="/case.css?v=2026-12-22.2">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" defer></script>
 <style>
   body { background: var(--paper); }
@@ -488,6 +488,25 @@
   .cn-top small { color: var(--muted); font-size: 12px; }
   .cn-vi, .cn-tr { margin: 0; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
   .cn-tr { margin-top: 4px; color: var(--muted); font-size: 14px; }
+  .cn-cust { margin: 10px 0 0; padding: 10px 14px; border-left: 3px solid var(--ok-fill); background: var(--steel-100); border-radius: 0 10px 10px 0; }
+  .cn-list li.cust > .cn-cust { margin-top: 0; }
+  .cn-list li.wait > .cn-vi { opacity: .8; }
+  .chip.ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .o-flag { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+  .o-assign [id=oaAuto] { white-space: nowrap; }
+  .in-add { margin-top: 18px; } .in-add summary { cursor: pointer; font-weight: 600; color: var(--navy); } .in-add .drop { margin-top: 10px; }
+  .files li.gone, .ochat-file.gone { opacity: .62; }
+  .pt-old summary { cursor: pointer; } .pt-old .sub { margin: 10px 0; }
+  /* settings: which KTV takes which cases; the storage bar */
+  .rt-list { list-style: none; margin: 16px 0 0; padding: 0; }
+  .rt-list li { display: grid; grid-template-columns: minmax(180px, 1.2fr) auto auto; align-items: center; gap: 8px 18px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .rt-list .switch { margin: 0; }
+  .rt-max { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; } .rt-max .input { width: 78px; height: 38px; }
+  .rt-list details { grid-column: 1 / -1; } .rt-list summary { cursor: pointer; font-size: 14px; }
+  .rt-svc { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 4px 16px; margin: 10px 0 4px; } .rt-svc .check { margin: 0; }
+  @media (max-width: 640px) { .rt-list li { grid-template-columns: 1fr auto; } .rt-list .switch { grid-column: 1 / -1; } }
+  .st-bar { height: 8px; border-radius: 999px; background: var(--steel-200); overflow: hidden; } .st-bar i { display: block; height: 100%; background: var(--brand); border-radius: inherit; }
+  .st-clean { margin-top: 18px; } .st-clean .input { max-width: 340px; } #cleanBox { margin-top: 10px; display: grid; gap: 10px; justify-items: start; } #cleanBox[hidden], #cleanSure[hidden] { display: none; }
   .cn-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
   .cn-none { margin: 0; font-size: 14px; }
   .o-sent-where, .o-sent-pay { margin: 0 0 12px; }
@@ -709,14 +728,14 @@
     .stat-form select { flex: 1; min-width: 0; }
   }
 </style>
-<script src="/shell.js?v=2026-12-05.1" defer></script>
+<script src="/shell.js?v=2026-12-22.2" defer></script>
 <script src="/xlsx.js?v=2026-10-26.2" defer></script>
-<script src="/orders.js?v=2026-12-22.1" defer></script>
-<script src="/books.js?v=2026-12-22.1" defer></script>
-<script src="/tech.js?v=2026-10-26.2" defer></script>
+<script src="/orders.js?v=2026-12-22.2" defer></script>
+<script src="/books.js?v=2026-12-22.2" defer></script>
+<script src="/tech.js?v=2026-12-22.2" defer></script>
 <script src="/viewer3d.js?v=2026-11-25.1" defer></script>
 <script src="/snap.js?v=2026-12-17.1" defer></script>
-<script src="/admin.js?v=2026-12-22.1" defer></script>
+<script src="/admin.js?v=2026-12-22.2" defer></script>
 </head>
 <body data-page="admin">
 <div id="d8-header"></div>

@@ -1,5 +1,5 @@
 """Text a customer or a visitor types is shown as text, never run as code (security review 2026-12-12, before taking customers
-through the site). A customer fills every field they can (profile, a portal case, a message on it) and a visitor sends the
+through the site). A customer fills every field they can (profile, a portal case, an answer to a note, a change request) and a visitor sends the
 contact and request forms with markup that would run script if it were put into a page as HTML; then the owner opens every
 workspace page that shows that text, the customer opens their portal, and nothing may have run: window.__xss stays unset and
 no injected element exists in the page."""
@@ -42,8 +42,16 @@ with sync_playwright() as p:
                              "notes": X("notes"), "links": [], "rx": {}})
     ok(r["status"] in (200, 201) and r["data"].get("job"), "a case with markup in every text field (" + str(r["status"]) + ")")
     jid = (r["data"].get("job") or {}).get("id", "")
-    r = api(f"/api/jobs/{jid}/messages", {"text": X("message")})
-    ok(r["status"] == 200, "a message on the case with markup (" + str(r["status"]) + ")")
+    # their answer to a note, and a change request at the 3D review
+    rq = p.request.new_context(base_url=B); H = {"X-Upload-Key": os.environ.get("D8_PASSWORD", "mat-khau-thu"), "X-D8": "1", "Content-Type": "application/json"}
+    joid = rq.get("/api/jobs/" + jid, headers=H).json()["job"]["orderId"]
+    nid = rq.post(f"/api/orders/{joid}/notes", headers=H, data=json.dumps({"vi": "Cần xác nhận màu", "en": "Please confirm the shade", "kind": "ask"})).json()["notes"][0]["id"]
+    r = api(f"/api/jobs/{jid}/notes/{nid}/reply", {"text": X("answer")})
+    ok(r["status"] == 200, "an answer to a note with markup (" + str(r["status"]) + ")")
+    lid = rq.post("/api/upload", headers={**H, "Content-Type": "text/html"}, data="<!doctype html><html><body>x</body></html>").json()["id"]
+    rq.post(f"/api/jobs/{jid}/previews", headers=H, data=json.dumps({"linkId": lid, "trust": True}))
+    r = api(f"/api/jobs/{jid}/changes", {"text": X("change")})
+    ok(r["status"] == 200, "a change request with markup (" + str(r["status"]) + ")")
     # ---------- a visitor: the contact form and the request form
     tok = cp.evaluate("async () => (await (await fetch('/api/contact/token')).json()).token")
     cp.wait_for_timeout(3200)

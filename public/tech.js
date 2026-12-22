@@ -200,12 +200,13 @@
   /* ============================================================ pay slips (Excel) */
   const fileName = (name, month) => "D8-phieu-cong-" + String(name || "ktv").replace(/\s+/g, "-") + "-" + month + ".xlsx";
   const payType = (cur) => (cur === "USD" ? "usd" : "vnd");
+  // (no doctor: the slip is handed to the KTV, who works with the customer code only — owner's rule 2026-12-22)
   function detailSheet(sheetName, d) {
     const cur = (d.orders.find((o) => o.tech_currency) || {}).tech_currency || "VND";
-    return { name: sheetName, cols: [{ h: "Mã đơn", w: 15 }, { h: "Ngày nhận", t: "d", w: 12 }, { h: "Ngày giao", t: "d", w: 12 }, { h: "Bác sĩ", w: 18 }, { h: "Bệnh nhân", w: 22 },
+    return { name: sheetName, cols: [{ h: "Mã đơn", w: 15 }, { h: "Ngày nhận", t: "d", w: 12 }, { h: "Ngày giao", t: "d", w: 12 }, { h: "Bệnh nhân", w: 22 },
       { h: "Hạng mục", w: 26 }, { h: "Đơn vị", t: "n", w: 9 }, { h: "Loại", w: 10 }, { h: "QC trả về (lần)", t: "i", w: 10 }, { h: "Bị làm lại", w: 10 }, { h: "Tiền công", t: payType(cur), w: 14 }, { h: "Tiền tệ", w: 8 }],
-      rows: d.orders.map((o) => [o.code, o.day, o.dday || "", o.doctor, o.patient, o.items_text, o.units, KIND[o.kind] || o.kind, o.qc_fails || 0, o.redone ? "Có" : "", o.tech_cost || 0, o.tech_currency || cur]),
-      sum: [6, 8, 10], sumLabel: "Tổng" };
+      rows: d.orders.map((o) => [o.code, o.day, o.dday || "", o.patient, o.items_text, o.units, KIND[o.kind] || o.kind, o.qc_fails || 0, o.redone ? "Có" : "", o.tech_cost || 0, o.tech_currency || cur]),
+      sum: [5, 7, 9], sumLabel: "Tổng" };
   }
   function slip(d, name) {
     const t = monthSum(d.orders), by = sumPay(d.orders);

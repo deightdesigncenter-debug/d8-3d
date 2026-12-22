@@ -16,7 +16,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700&family=Noto+Serif+Display:wdth,wght@75..85,300..400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/brand.css?v=2026-12-05.1">
-<link rel="stylesheet" href="/case.css?v=2026-12-22.1">
+<link rel="stylesheet" href="/case.css?v=2026-12-22.2">
 <style>
   body { background: var(--paper); }
   /* orders the team entered: final files sent by the designer (owner's rule 2026-11-25) */
@@ -84,7 +84,31 @@
   .pt-notes .top .tag { padding: 2px 9px; border-radius: 999px; background: var(--warn-bd); color: inherit; font-size: 12px; font-weight: 600; }
   .pt-notes .top .tag.ok { background: var(--ok-bg); color: var(--ok-fg); }
   .pt-notes .tx { margin: 0; line-height: 1.65; white-space: pre-line; overflow-wrap: anywhere; }
-  .pt-notes .reply { margin-top: 14px; }
+  .pt-notes .top .tag.sent { background: var(--info-bg); color: var(--navy); }
+  /* the customer's own words: an answer under the note, or a change request */
+  .pt-notes .mine { margin: 12px 0 0; padding: 10px 14px; border-left: 3px solid var(--steel); background: var(--steel-100); border-radius: 0 10px 10px 0; color: var(--ink); }
+  .pt-notes li > .mine:first-child { margin-top: 0; }
+  .pt-notes li.ask .mine .top span { color: var(--muted); }
+  .nt-form { margin-top: 14px; }
+  .nt-form[hidden], [data-opens][hidden] { display: none; }
+  .nt-form textarea { min-height: 84px; background: var(--white); }
+  .nt-form .compose-foot { margin-top: 10px; }
+  .nt-more { margin-top: 12px; }
+  .approve .nt-form { order: 2; flex: 1 1 100%; margin-top: 4px; }
+  /* the way of the case, step by step */
+  .pt-log ol { list-style: none; margin: 14px 0 0; padding: 0; }
+  .pt-log li { position: relative; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 0 0 14px 20px; }
+  .pt-log li:last-child { padding-bottom: 0; }
+  .pt-log li::before { content: ""; position: absolute; left: 0; top: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--steel); }
+  .pt-log li::after { content: ""; position: absolute; left: 4px; top: 17px; bottom: -5px; width: 1px; background: var(--steel-300); }
+  .pt-log li:last-child::after { display: none; }
+  .pt-log li.now::before { background: var(--brand); box-shadow: 0 0 0 4px rgba(143, 172, 203, .35); }
+  .pt-log li.chg::before { background: var(--warn-bd); }
+  .pt-log b { font-weight: 600; color: var(--ink); }
+  .pt-log time { color: var(--muted); font-size: 13px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .pt-old summary { cursor: pointer; }
+  .pt-old .sub { margin: 10px 0; }
+  .files li.gone { opacity: .62; }
   .pt-ask { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: var(--warn-bg); color: var(--warn-fg2); border: 1px solid var(--warn-bd); font-size: 12px; font-weight: 600; white-space: nowrap; }
 </style>
 <script>
@@ -97,7 +121,7 @@ window.D8_DICT = {
   "p.si.l1": ["Send scans, Rx and notes in one form", "Gửi file scan, phiếu chỉ định và ghi chú trong một biểu mẫu"],
   "p.si.l2": ["Follow each case from received to delivered", "Theo dõi từng ca từ lúc nhận đến khi giao"],
   "p.si.l3": ["Open 3D previews and approve in one click", "Mở bản xem 3D và duyệt chỉ với một cú nhấp"],
-  "p.si.l4": ["Message our team and download final STL", "Nhắn tin với D.EIGHT và tải file STL hoàn chỉnh"],
+  "p.si.l4": ["Answer our notes and download final STL", "Trả lời ghi chú của D.EIGHT và tải file STL hoàn chỉnh"],
   "p.si.title": ["Sign in", "Đăng nhập"],
   "p.si.p": ["Use the Google account you want your cases linked to. No password to remember.", "Dùng tài khoản Google bạn muốn gắn với các ca của mình. Không cần nhớ mật khẩu."],
   "p.si.new": ["New to D.EIGHT? Your portal is created the first time you sign in.", "Lần đầu dùng D.EIGHT? Cổng của bạn được tạo ngay khi đăng nhập lần đầu."],
@@ -128,7 +152,7 @@ window.D8_DICT = {
   "p.o.locked": ["Your files are ready. Message us and we'll release them for download.", "File đã sẵn sàng. Nhắn cho chúng tôi để mở tải về."],
   "p.o.lockshort": ["Not released yet", "Chưa mở tải về"],
   "p.o.lockcase": ["These files aren't released for download yet. Message us if you need them.", "Các file này chưa mở tải về. Nhắn cho chúng tôi nếu bạn cần."],
-  "p.o.hold": ["This order is on hold while we wait for more information. Message us if you have questions.", "Đơn đang tạm dừng để chờ thêm thông tin. Nhắn cho chúng tôi nếu bạn cần hỏi."],
+  "p.o.hold": ["This order is on hold while we wait for more information. Please see our notes on this page.", "Đơn đang tạm dừng để chờ thêm thông tin. Vui lòng xem ghi chú trên trang này."],
   "p.o.v3d": ["View in 3D", "Xem 3D"],
   "p.o.v3dn": ["View {n} files in 3D", "Xem {n} file 3D cùng lúc"],
   "p.o.v3dclose": ["Close the 3D view", "Đóng khung 3D"],
@@ -142,7 +166,7 @@ window.D8_DICT = {
   "p.o.ask.h": ["Questions?", "Cần hỏi?"],
   "p.o.ask.p": ["Message us on WhatsApp about this order. Quote the order number so we find it fast.", "Nhắn cho D.EIGHT qua WhatsApp về đơn này. Ghi mã đơn để chúng tôi tìm nhanh."],
   "p.o.wamsg": ["Hi D.EIGHT, about order {c}: ", "Chào D.EIGHT, về đơn {c}: "],
-  "p.c.assigned": ["We're working on this case. You can review the files and message us right here.", "Ca đang được thực hiện. Bạn có thể xem file và trao đổi với D.EIGHT ngay tại đây."],
+  "p.c.assigned": ["We're working on this case. Every step and every note from us shows up on this page.", "Ca đang được thực hiện. Mọi bước và mọi ghi chú của chúng tôi đều hiện trên trang này."],
   "p.o.lockask": ["Message D.EIGHT on WhatsApp", "Nhắn D.EIGHT qua WhatsApp"],
   "p.k.h": ["Cost of this case", "Chi phí của ca"],
   "p.k.cost": ["Cost", "Chi phí"],
@@ -165,10 +189,25 @@ window.D8_DICT = {
   "p.nt.none": ["No notes yet. If something about this case needs your attention, we'll post it here.", "Chưa có ghi chú. Khi có điều cần bạn lưu ý về ca này, chúng tôi sẽ ghi ở đây."],
   "p.nt.ask": ["Your input needed", "Cần bạn phản hồi"],
   "p.nt.done": ["Resolved", "Đã xử lý"],
-  "p.nt.reply": ["Reply", "Trả lời"],
-  "p.nt.replyph": ["Write your answer to our note…", "Viết câu trả lời cho ghi chú…"],
-  "p.nt.replywa": ["Reply on WhatsApp", "Trả lời qua WhatsApp"],
-  "p.nt.wamsg": ["Hi D.EIGHT, about your note on order {c}: ", "Chào D.EIGHT, về ghi chú của đơn {c}: "],
+  "p.nt.replyph": ["Write your answer…", "Viết câu trả lời…"],
+  "p.c.ask.p": ["Message us on WhatsApp and quote the order number so we find the case fast.", "Nhắn cho chúng tôi qua WhatsApp và ghi mã đơn để chúng tôi tìm ca nhanh."],
+  "p.o.addp": ["Anything else for this order? Add scans, photos or a prescription here.", "Còn gì cần gửi thêm cho đơn này? Thêm file scan, ảnh hoặc phiếu chỉ định tại đây."],
+  "p.pv.sent": ["We sent you the 3D link for this design. Approve it here, or tell us what to change.", "Chúng tôi đã gửi bạn link 3D của thiết kế này. Duyệt tại đây, hoặc cho chúng tôi biết cần chỉnh gì."],
+  "p.nt.you": ["You", "Bạn"],
+  "p.nt.answered": ["Answered", "Đã trả lời"],
+  "p.nt.more": ["Add to your answer", "Trả lời thêm"],
+  "p.nt.send": ["Send answer", "Gửi trả lời"],
+  "p.nt.sent": ["Answer sent", "Đã gửi trả lời"],
+  "p.nt.hint": ["Please leave patient names out.", "Vui lòng không ghi tên bệnh nhân."],
+  "p.ch.l": ["What should we change?", "Cần chỉnh gì?"],
+  "p.ch.ph": ["Tooth, area and what to adjust…", "Răng nào, vùng nào, chỉnh thế nào…"],
+  "p.ch.send": ["Send request", "Gửi yêu cầu"],
+  "p.ch.sent": ["Change request sent. We'll post the new design here.", "Đã gửi yêu cầu chỉnh sửa. Bản mới sẽ hiện ở đây."],
+  "p.lg.h": ["Case history", "Lịch sử ca"],
+  "p.old.h": ["Earlier messages", "Tin nhắn trước đây"],
+  "p.old.p": ["Read only. New questions and answers go in the case notes.", "Chỉ để đọc. Trao đổi mới nằm ở phần ghi chú về ca."],
+  "p.fl.keepn": ["kept until {n} days after delivery", "lưu đến {n} ngày sau khi giao ca"],
+  "p.fl.gone": ["removed after the case was delivered", "đã dọn sau khi giao ca"],
   "p.search": ["Search cases", "Tìm ca"],
   "p.updated": ["Updated {t}", "Cập nhật {t}"],
   "p.sent": ["Sent {d}", "Gửi {d}"],
@@ -179,8 +218,8 @@ window.D8_DICT = {
   "p.lag": ["A case you just sent can take up to a minute to appear here.", "Ca vừa gửi có thể mất khoảng một phút mới hiện ở đây."],
   "p.back": ["My cases", "Ca của tôi"],
   "p.c.sent": ["Sent {d}", "Gửi lúc {d}"],
-  "p.c.needs": ["We need a little more information before we can continue. Please see our notes and messages on this page.", "Chúng tôi cần thêm thông tin để tiếp tục. Vui lòng xem ghi chú và tin nhắn trên trang này."],
-  "p.c.cancelled": ["This case was cancelled. Message us if you'd like to reopen it.", "Ca này đã bị hủy. Nhắn cho chúng tôi nếu bạn muốn mở lại."],
+  "p.c.needs": ["We need a little more information before we can continue. Please see our notes on this page.", "Chúng tôi cần thêm thông tin để tiếp tục. Vui lòng xem ghi chú trên trang này."],
+  "p.c.cancelled": ["This case was cancelled. Contact us if you'd like to reopen it.", "Ca này đã bị hủy. Liên hệ với chúng tôi nếu bạn muốn mở lại."],
   "p.c.delivered": ["Your final files are ready to download.", "File hoàn chỉnh đã sẵn sàng để tải về."],
   "p.c.approvedOn": ["You approved this design on {d}. We're exporting the final files.", "Bạn đã duyệt thiết kế vào {d}. Chúng tôi đang xuất file hoàn chỉnh."],
   "p.pv.h": ["3D design preview", "Xem thiết kế 3D"],
@@ -210,18 +249,10 @@ window.D8_DICT = {
   "p.fl.exp": ["kept until {d}", "lưu đến {d}"],
   "p.fl.add": ["Add files", "Thêm file"],
   "p.fl.upload": ["Upload {n} file(s)", "Tải lên {n} file"],
-  "p.fl.closed": ["This case is closed for new files. Send them in a message link or open a new case.", "Ca này không nhận thêm file. Gửi link trong tin nhắn hoặc mở ca mới."],
+  "p.fl.closed": ["This case is closed for new files. Open a new case to send more.", "Ca này không nhận thêm file. Mở ca mới nếu cần gửi thêm."],
   "p.drop.t": ["Drop scans here or click to choose", "Kéo file scan vào đây hoặc bấm để chọn"],
-  "p.drop.s": ["STL, PLY, OBJ, exocad or 3Shape exports, photos, ZIP · up to 300 MB per case", "STL, PLY, OBJ, file xuất exocad hoặc 3Shape, ảnh, ZIP · tối đa 300 MB mỗi ca"],
+  "p.drop.s": ["STL, PLY, OBJ, exocad or 3Shape exports, photos, ZIP · up to {max} per case", "STL, PLY, OBJ, file xuất exocad hoặc 3Shape, ảnh, ZIP · tối đa {max} mỗi ca"],
   "p.drop.dicom": ["For DICOM/CBCT, zip the folder first.", "Với phim CBCT (DICOM), hãy nén cả thư mục thành ZIP trước."],
-  "p.ms.h": ["Messages", "Tin nhắn"],
-  "p.ms.none": ["No messages yet. Ask a question or add details here.", "Chưa có tin nhắn. Đặt câu hỏi hoặc bổ sung thông tin tại đây."],
-  "p.ms.ph": ["Write a message…", "Viết tin nhắn…"],
-  "p.ms.phc": ["Describe the changes you'd like (tooth, area, what to adjust)…", "Mô tả chỉnh sửa bạn muốn (răng nào, vùng nào, chỉnh thế nào)…"],
-  "p.ms.send": ["Send", "Gửi"],
-  "p.ms.hint": ["Ctrl + Enter to send. Please leave patient names out.", "Ctrl + Enter để gửi. Vui lòng không ghi tên bệnh nhân."],
-  "p.ms.status": ["Status: {s}", "Trạng thái: {s}"],
-  "p.ms.you": ["You", "Bạn"],
   "p.dt.h": ["Case details", "Thông tin ca"],
   "p.dt.service": ["Service", "Dịch vụ"],
   "p.dt.teeth": ["Teeth", "Răng"],
@@ -280,14 +311,12 @@ window.D8_DICT = {
   "p.pf.save": ["Save profile", "Lưu hồ sơ"],
   "p.pf.saved": ["Profile saved.", "Đã lưu hồ sơ."],
   "p.pf.ok": ["Saved", "Đã lưu"],
-  "p.ms.sent": ["Sent", "Đã gửi"],
   "p.pf.note": ["Your name and photo come from Google. Change them in your Google account.", "Họ tên và ảnh lấy từ Google. Muốn đổi, hãy đổi trong tài khoản Google."],
   "p.pf.out": ["Sign out", "Đăng xuất"],
   "p.err.nf": ["We couldn't find this case. It may belong to another account.", "Không tìm thấy ca này. Có thể ca thuộc tài khoản khác."],
   "p.err.load": ["Couldn't load this page. Please try again.", "Không tải được trang. Vui lòng thử lại."],
   "p.retry": ["Try again", "Thử lại"],
   "p.trial": ["<b>Free trial:</b> your first 2 cases are free, up to US$50 in total.", "<b>Dùng thử miễn phí:</b> 2 ca đầu tiên được miễn phí, tổng giá trị đến 50 USD."],
-  "p.ms.wa": ["Urgent? WhatsApp Danny Do.", "Cần gấp? Nhắn WhatsApp cho Danny Do."],
   "p.ms.wamsg": ["Hi Danny, about case {id}: ", "Chào Danny, về ca {id}: "],
   "ai.rx.h": ["Fill the form from your Rx", "Điền phiếu tự động từ phiếu chỉ định"],
   "ai.rx.p": ["Paste the text of your prescription or take a photo of the paper Rx. The fields below are filled in for you to check. Patient details are ignored.", "Dán nội dung phiếu chỉ định hoặc chụp ảnh phiếu giấy. Các ô bên dưới sẽ được điền sẵn để bạn kiểm tra. Thông tin bệnh nhân được bỏ qua."],
@@ -312,8 +341,8 @@ window.D8_DICT = {
   "chk.patient": ["This may contain a patient name or detail: “{found}”. Please remove it.", "Có thể chứa tên hoặc thông tin bệnh nhân: “{found}”. Vui lòng xóa đi."]
 };
 </script>
-<script src="/shell.js?v=2026-12-05.1" defer></script>
-<script src="/portal.js?v=2026-12-22.1" defer></script>
+<script src="/shell.js?v=2026-12-22.2" defer></script>
+<script src="/portal.js?v=2026-12-22.2" defer></script>
 </head>
 <body data-page="portal" data-title-key="title">
 <div id="d8-header"></div>

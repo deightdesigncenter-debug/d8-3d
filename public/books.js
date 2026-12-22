@@ -709,7 +709,8 @@
   const unitOf = (v) => { const f = fold(v); return /ham|arch|jaw/.test(f) ? "arch" : /^ca$|case/.test(f) ? "case" : /gio|hour/.test(f) ? "hour" : /^cau|bridge/.test(f) ? "bridge" : /^bo$|^set/.test(f) ? "set" : "unit"; };
   const grpOf = (v) => { const f = fold(v); return D8.SERVICES.find((s) => fold(s) === f || fold(D8.svcLabel(s)) === f) || String(v || "").trim(); };
   const methodOf = (v) => { const f = fold(v); return /paypal/.test(f) ? "paypal" : /payoneer/.test(f) ? "payoneer" : /remitly/.test(f) ? "remitly" : /chuyen|bank|ngan hang|swift|techcom/.test(f) ? "bank" : /tien mat|cash/.test(f) ? "cash" : /ung|deposit/.test(f) ? "deposit" : "other"; };
-  const statusOf = (v) => { const f = fold(v); if (!f) return ""; const hit = Object.entries(D8.OST).find(([k, l]) => fold(l) === f || k === f); return hit ? hit[0] : /giao|done|deliver|complet|xong|hoan thanh/.test(f) ? "delivered" : /huy|cancel/.test(f) ? "cancelled" : /pending|progress|dang|cho|doing|design/.test(f) ? "design" : "INVALID"; };
+  // (files exported before 2026-12-22 say "Bác sĩ" where the status now says "Khách")
+  const statusOf = (v) => { const f = fold(v).replace("bac si", "khach"); if (!f) return ""; const hit = Object.entries(D8.OST).find(([k, l]) => fold(l) === f || k === f); return hit ? hit[0] : /giao|done|deliver|complet|xong|hoan thanh/.test(f) ? "delivered" : /huy|cancel/.test(f) ? "cancelled" : /pending|progress|dang|cho|doing|design/.test(f) ? "design" : "INVALID"; };
   const chargeOf = (v) => { const f = fold(v); return !f ? "charge" : /bao hanh|warranty/.test(f) ? "warranty" : /mien phi|free|dung thu/.test(f) ? "free" : "charge"; };
 
   function drawImportHome() {
@@ -977,6 +978,7 @@
               <li>Chưa triển khai lại sau khi thêm binding: Deployments › bản <b>Production</b> mới nhất › <b>⋯</b> › <b>Retry deployment</b> (binding chỉ có hiệu lực từ lần triển khai sau khi lưu).</li>
               <li>Cơ sở dữ liệu tạo ở một tài khoản Cloudflare khác với tài khoản chứa d8-3d.</li></ol>
             <p style="margin:6px 0 0">Chưa tạo thì: Storage &amp; Databases › D1 SQL Database › <b>Create</b>, tên <code>d8-db</code>, rồi làm bước 1 và 2 ở trên. Bảng dữ liệu tự tạo ở lần mở đầu tiên.</p></div></div>`}</section>
+      ${st.db ? routeCard(s) : ""}
       ${domainCard(s)}
       ${revCard(s)}
       ${proofCard(s)}
@@ -1019,6 +1021,42 @@
         D8.done(save, "Đã lưu");
       } catch (err) { D8.toast(err.message); } finally { D8.busy(save, false); }
     });
+    // which KTV takes which cases
+    const rt = $("routeSave");
+    if (rt) rt.addEventListener("click", async () => {
+      const routing = {};
+      host.querySelectorAll("[data-tech]").forEach((li) => {
+        const picked = [...li.querySelectorAll("[data-svc]:checked")].map((x) => x.value), all = li.querySelectorAll("[data-svc]").length;
+        routing[li.dataset.tech] = { off: !li.querySelector("[data-on]").checked, max: Number(li.querySelector("[data-max]").value || 0), services: picked.length === all ? [] : picked };
+        if (!picked.length) routing[li.dataset.tech].off = true; // no service left = not automatic
+      });
+      D8.busy(rt, true);
+      try { await api("/api/settings", { method: "POST", body: { routing } }); D8.toast("Đã lưu phân ca."); drawSettings(); }
+      catch (err) { D8.busy(rt, false); D8.toast(err.message); }
+    });
+    host.querySelectorAll("[data-tech]").forEach((li) => {
+      const say = () => { const n = li.querySelectorAll("[data-svc]:checked").length, all = li.querySelectorAll("[data-svc]").length; li.querySelector("summary b").textContent = n === all ? "mọi loại ca" : n ? n + " loại ca" : "không loại nào"; };
+      li.querySelectorAll("[data-svc]").forEach((x) => x.addEventListener("change", say));
+    });
+    // deleting scans and working files some time after delivery
+    const cd = $("cleanSel");
+    if (cd) {
+      const box = $("cleanBox"), was = s.settings.cleanDays || 0;
+      cd.addEventListener("change", () => { box.hidden = +cd.value === was; $("cleanSure").hidden = +cd.value === 0; $("cleanOk").checked = +cd.value === 0; });
+      $("cleanSave").addEventListener("click", async () => {
+        const n = +cd.value;
+        if (n && !$("cleanOk").checked) { D8.toast("Tick ô xác nhận trước khi bật tự dọn."); return; }
+        D8.busy($("cleanSave"), true);
+        try { await api("/api/settings", { method: "POST", body: { cleanDays: n } }); D8.toast(n ? "Đã bật tự dọn sau " + n + " ngày." : "Đã tắt tự dọn."); drawSettings(); }
+        catch (err) { D8.busy($("cleanSave"), false); D8.toast(err.message); }
+      });
+    }
+    const cn = $("cleanNow");
+    if (cn) ws().armed(cn, async () => {
+      let files = 0, bytes = 0, left = 1, turns = 0;
+      while (left > 0 && turns++ < 60) { const r = await api("/api/settings/clean", { method: "POST", body: {} }); files += r.files; bytes += r.bytes; left = r.left; if (!r.orders) break; }
+      D8.toast(files ? `Đã dọn ${files} file, giải phóng ${D8.size(bytes)}.` : "Không có file nào cần dọn."); drawSettings();
+    });
     const cf = $("copyKvFiles");
     if (cf) cf.addEventListener("click", async () => {
       D8.busy(cf, true);
@@ -1036,12 +1074,28 @@
       } catch (err) { D8.toast(err.message); }
       finally { D8.busy(cf, false); drawSettings(); }
     });
-    for (const [id, k] of [["setTrial", "autoTrial"]]) {
-      const el = $(id);
+    for (const [id, k] of [["setTrial", "autoTrial"], ["setRoute", "autoAssign"], ["setReview", "noteReview"]]) {
+      const el = $(id); if (!el) continue;
       el.addEventListener("change", async () => {
         try { await api("/api/settings", { method: "POST", body: { [k]: el.checked } }); D8.toast("Đã lưu."); } catch (err) { el.checked = !el.checked; D8.toast(err.message); }
       });
     }
+  }
+
+  // Cases go to a KTV by themselves (owner's request 2026-12-22): the one with the least open work among those who take that service.
+  function routeCard(s) {
+    const edit = can("staff.manage"), dis = edit ? "" : " disabled", set = s.settings, techs = s.techs || [], svc = s.services || [];
+    const row = (t) => { const r = (set.routing || {})[t.email] || {}, all = !(r.services || []).length;
+      return `<li data-tech="${esc(t.email)}"><label class="switch"><input type="checkbox" data-on${r.off ? "" : " checked"}${dis}><span></span><b>${esc(t.name || t.email)}</b></label><small class="muted">đang làm ${esc(t.open)} đơn</small>
+        <label class="rt-max">Tối đa <input class="input" type="number" min="0" max="200" step="1" inputmode="numeric" data-max value="${esc(r.max || 0)}"${dis} aria-label="Số đơn đang làm tối đa của ${esc(t.name || t.email)}"> đơn</label>
+        <details><summary>Nhận: <b>${all ? "mọi loại ca" : r.services.length + " loại ca"}</b></summary><div class="rt-svc">${svc.map((v) => `<label class="check"><input type="checkbox" data-svc value="${esc(v)}"${all || r.services.includes(v) ? " checked" : ""}${dis}> ${esc(D8.svcLabel(v))}</label>`).join("")}</div></details></li>`; };
+    return `<section class="card" id="routeCard"><h2 class="h-caps">Phân ca và note cho khách</h2>
+      <label class="switch"><input type="checkbox" id="setRoute"${set.autoAssign ? " checked" : ""}${dis}><span></span><b>Ca khách gửi qua cổng tự giao cho KTV</b></label>
+      <p class="hint" style="margin:8px 0 0">Khi file của khách đã lên, ca tự giao cho KTV đang ít việc nhất trong số người nhận loại ca đó. Không ai phù hợp, hoặc khách chỉ gửi link, thì ca nằm ở "Chưa giao KTV". Bạn đổi KTV lúc nào cũng được.</p>
+      ${techs.length ? `<ul class="rt-list">${techs.map(row).join("")}</ul><p class="hint" style="margin:8px 0 0">Tối đa 0 = không giới hạn.</p>${edit ? '<div style="margin-top:12px"><button class="btn btn-primary small" type="button" id="routeSave">Lưu phân ca</button></div>' : ""}`
+        : '<div class="pt-alert info" style="margin:14px 0 0"><div>Chưa có tài khoản KTV nào nên ca chưa tự giao được. Thêm KTV ở mục <a href="#staff">Nhân sự</a> (vai trò Kỹ thuật viên thiết kế).</div></div>'}
+      <label class="switch" style="margin-top:22px"><input type="checkbox" id="setReview"${set.noteReview ? " checked" : ""}${dis}><span></span><b>Note của KTV chờ quản lý duyệt rồi khách mới thấy</b></label>
+      <p class="hint" style="margin:8px 0 0">Tắt: khách thấy note ngay khi KTV gửi. Dù bật hay tắt, web luôn chặn số điện thoại, email, link và tên KTV trong note.</p></section>`;
   }
 
   // The main domain: set only from the domain itself (the server checks), so a typo can never send everyone to a dead address.
@@ -1087,17 +1141,16 @@
   function storeCard(s) {
     const f = s.files || { store: "kv", keepDays: 60 };
     const body = f.store === "r2"
-      ? `<div class="pt-alert ok"><div><b>File ca lưu ở Cloudflare R2</b> (binding <code>FILES</code>) và được giữ cùng ca, kể cả ca đã hoàn thành, cho đến khi bạn xóa. Gói miễn phí có 10 GB; vượt mức thì Cloudflare tính khoảng 0,015 USD mỗi GB mỗi tháng.
-          Xem dung lượng đã dùng ở Cloudflare › R2 › bucket của web. Nếu trước đây đã đặt Lifecycle rule xóa tiền tố <code>jf:</code> sau 60 ngày thì hãy xóa rule đó.</div></div>`
+      ? `<div class="pt-alert ok"><div><b>File ca lưu ở Cloudflare R2</b> (binding <code>FILES</code>) và được giữ cùng ca, kể cả ca đã hoàn thành${s.settings.cleanDays ? `; file scan và file trung gian tự dọn ${esc(s.settings.cleanDays)} ngày sau khi giao` : ", cho đến khi bạn xóa"}. Gói miễn phí có 10 GB; vượt mức thì Cloudflare tính khoảng 0,015–0,02 USD mỗi GB mỗi tháng. Nếu trước đây đã đặt Lifecycle rule xóa tiền tố <code>jf:</code> sau 60 ngày thì hãy xóa rule đó.</div></div>`
       : `<div class="pt-alert warn"><div><b>File ca đang lưu tạm trong KV và tự xóa sau ${esc(f.keepDays)} ngày.</b> Để giữ file của các ca đã hoàn thành lâu dài:
           <ol style="margin:8px 0 0"><li>Cloudflare › R2 Object Storage › <b>Create bucket</b> (ví dụ <code>d8-3d-files</code>).</li>
             <li>Workers &amp; Pages › <b>d8-3d</b> › Settings › chọn <b>Production</b> › Bindings › Add › <b>R2 bucket</b>: tên biến <code>FILES</code>, chọn bucket vừa tạo › Save.</li>
             <li>Deployments › bản Production mới nhất › <b>⋯</b> › <b>Retry deployment</b>.</li></ol>
-          File mới từ đó lưu ở R2 (10 GB miễn phí, vượt mức khoảng 0,015 USD/GB/tháng); file cũ trong KV vẫn tải được đến hạn.</div></div>`;
+          File mới từ đó lưu ở R2 (10 GB miễn phí, vượt mức khoảng 0,015–0,02 USD/GB/tháng); file cũ trong KV vẫn tải được đến hạn.</div></div>`;
     // case data itself (details, messages, notes, file list): D1 when the database is bound
     const c = s.cases || { store: "kv" };
     const data = c.store === "d1"
-      ? `<p class="muted" id="caseStore" style="margin:14px 0 0">Thông tin ca, tin nhắn, ghi chú và danh sách file lưu trong cơ sở dữ liệu D1${typeof c.count === "number" ? ` (${esc(c.count)} ca${c.left ? `, còn ${esc(c.left)} ca cũ đang được chép từ KV` : ""})` : ""}.
+      ? `<p class="muted" id="caseStore" style="margin:14px 0 0">Thông tin ca, note và danh sách file lưu trong cơ sở dữ liệu D1${typeof c.count === "number" ? ` (${esc(c.count)} ca${c.left ? `, còn ${esc(c.left)} ca cũ đang được chép từ KV` : ""})` : ""}.
           Nhiều người lưu cùng một ca cùng lúc thì không ai mất thay đổi của ai.</p>`
       : `<p class="muted" id="caseStore" style="margin:14px 0 0">Thông tin ca đang lưu trong KV vì chưa nối cơ sở dữ liệu D1 (xem mục Cơ sở dữ liệu ở trên). Khi nối D1, các ca tự chép sang.</p>`;
     // files still in KV (kept 60 days) move into R2 with this button; nothing is deleted
@@ -1106,7 +1159,23 @@
         ? `<div style="margin-top:14px"><button class="btn btn-primary small" type="button" id="copyKvFiles"${can("staff.manage") ? "" : " disabled"}>Chép file cũ từ KV sang R2 (còn ${esc(c.kvCases)} ca)</button> <span class="muted" id="copyKvNote"></span></div>`
         : `<p class="muted" style="margin:14px 0 0">Không còn file cũ nào trong KV; mọi file đều ở R2.</p>`)
       : "";
-    return `<section class="card" id="storeCard"><h2 class="h-caps">Lưu trữ file ca</h2>${body}${data}${copy}</section>`;
+    return `<section class="card" id="storeCard"><h2 class="h-caps">Lưu trữ file ca</h2>${body}${usageHtml(s)}${data}${copy}</section>`;
+  }
+
+  // How much the bucket holds, by kind, and the choice to delete scans and working files some time after delivery.
+  function usageHtml(s) {
+    const u = s.storage; if (!u) return "";
+    const gb = (b) => (b >= 1073741824 ? (b / 1073741824).toLocaleString("vi-VN", { maximumFractionDigits: 1 }) + " GB" : D8.size(b)), total = u.scans + u.work + u.final, free = 10 * 1073741824;
+    const days = s.settings.cleanDays || 0, edit = can("staff.manage"), opts = [0, 30, 60, 90, 180, 365];
+    if (!opts.includes(days)) opts.push(days);
+    return `<div class="st-use"><p style="margin:16px 0 6px"><b>${esc(gb(total))}</b> đang dùng (${esc(u.files)} file) · mức miễn phí 10 GB</p>
+      <div class="st-bar" role="img" aria-label="Đã dùng ${Math.min(100, Math.round((total / free) * 100))}% mức miễn phí"><i style="width:${Math.min(100, (total / free) * 100).toFixed(1)}%"></i></div>
+      <p class="hint" style="margin:8px 0 0">File khách gửi ${esc(gb(u.scans))} · file trung gian và file trong chat nội bộ ${esc(gb(u.work))} · file hoàn chỉnh ${esc(gb(u.final))}</p></div>
+      <div class="st-clean"><label class="field-label" for="cleanSel">Tự dọn file scan và file trung gian</label>
+        <select class="input" id="cleanSel"${edit ? "" : " disabled"}>${opts.sort((a, b) => a - b).map((n) => `<option value="${n}"${n === days ? " selected" : ""}>${n ? n + " ngày sau khi giao ca" + (n === 90 ? " (nên dùng)" : "") : "Không tự dọn"}</option>`).join("")}</select>
+        <p class="hint" style="margin:8px 0 0">File hoàn chỉnh, note, chỉ định và lịch sử ca luôn được giữ. Ca còn đơn làm lại hoặc làm tiếp đang mở thì chưa dọn. File đã dọn không lấy lại được.</p>
+        <div id="cleanBox" hidden><label class="check" id="cleanSure"><input type="checkbox" id="cleanOk"> Tôi hiểu file scan đã dọn sẽ mất hẳn</label><button class="btn btn-primary small" type="button" id="cleanSave">Lưu</button></div>
+        ${days && u.due && edit ? `<p style="margin:12px 0 0"><button class="btn small" type="button" id="cleanNow">Dọn ngay ${u.due >= 200 ? "200+" : esc(u.due)} đơn đã quá ${esc(days)} ngày</button></p>` : ""}</div>`;
   }
 
   // Contact-form anti-spam: what is on, Turnstile status, and the owner's own block lists.

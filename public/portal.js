@@ -1,5 +1,6 @@
-/* D.EIGHT customer portal: sign in with Google, send cases (scans, Rx), follow every step, read D.EIGHT's notes on each case,
-   approve, message, download, and look up what each case costs. The costs are the amounts the owner typed for this customer; there
+/* D.EIGHT customer portal: sign in with Google, send cases (scans, Rx), follow every step from received to delivered, read and
+   answer D.EIGHT's notes on each case, approve or ask for changes, download, and look up what each case costs. No chat (owner's
+   request 2026-12-22): the customer writes only where the case asks for it. The costs are the amounts the owner typed for this customer; there
    is no payment on this page (owner's rule 2026-12-22). */
 (() => {
   "use strict";
@@ -7,7 +8,8 @@
   const T = (k) => D8.t(k);
   const esc = (s) => D8.esc(s);
   const ID_RE = /^D8-[0-9]{6}-[A-Z2-9]{4}$/;
-  const STEPS = ["received", "in_design", "review", "approved", "delivered"];
+  const STEPS = ["received", "in_design", "quality", "review", "approved", "delivered"];
+  const stOf = (x) => x.step || x.status; // the step the customer follows (the quality check is one of its own)
   const SERVICES = D8.SERVICES;
   const CLIENT_UPLOAD = ["received", "needs_info", "in_design", "review"];
   const CLIENT_DELETE = ["received", "needs_info"];
@@ -150,13 +152,87 @@
   // D.EIGHT's notes on a case or an order (owner's request 2026-12-22): what the customer should know, or has to answer.
   // Always shown, newest first, open questions on top; signed D.EIGHT. en / vi: the copy in the language of the page.
   const noteText = (n) => (D8.lang === "vi" ? n.vi : n.en) || n.vi;
-  const openAsk = (n) => n.kind === "ask" && !n.done;
-  const notesCard = (list, reply) => {
-    const ns = [...(list || [])].sort((a, b) => openAsk(b) - openAsk(a) || b.id - a.id), n = ns.filter(openAsk).length;
+  const openAsk = (n) => n.side !== "client" && n.kind === "ask" && !n.done && !n.answered;
+  const drafts = () => [...view.querySelectorAll("textarea[data-w]")].filter((t) => t.value.trim()).map((t) => [t.id, t.value]);
+  // text not sent yet, or files picked: the page must not be redrawn under the customer
+  const unsent = () => drafts().length > 0 || !!view.querySelector("#addList li");
+  const putBack = (list) => list.forEach(([id, v]) => { const t = document.getElementById(id); if (!t) return; t.value = v; const f = t.closest("form"); if (f && f.hidden) openForm(f); });
+  const openForm = (f) => { f.hidden = false; const b = view.querySelector(`[data-opens="${f.id}"]`); if (b) b.hidden = true; };
+  const replyForm = (n, shown) => `${shown ? "" : `<button class="btn small nt-more" type="button" data-opens="rf${n.id}"${PV ? " disabled" : ""}>${esc(T("p.nt.more"))}</button>`}<form class="nt-form" id="rf${n.id}" data-reply="${n.id}"${shown ? "" : " hidden"}>
+      <label class="sr-only" for="rp${n.id}">${esc(T("p.nt.replyph"))}</label><textarea class="input" id="rp${n.id}" data-w maxlength="2000" placeholder="${esc(T("p.nt.replyph"))}"${PV ? " disabled" : ""}></textarea>
+      <div class="compose-foot"><p class="hint">${esc(T("p.nt.hint"))}</p><button class="btn btn-primary small" type="submit"${PV ? " disabled" : ""}>${esc(T("p.nt.send"))}</button></div><p class="error" hidden></p></form>`;
+  const notesCard = (list, closed) => { // closed: delivered or cancelled, only an open question can still be answered
+    const all = list || [], n = all.filter(openAsk).length;
+    const top = all.filter((x) => !(x.side === "client" && x.to)).sort((a, b) => openAsk(b) - openAsk(a) || b.id - a.id);
+    const mine = (x) => `<div class="mine"><p class="top"><b>${esc(T("p.nt.you"))}</b><span>${esc(D8.fmtDate(x.at, true))}</span>${x.kind === "change" ? `<span class="tag">${esc(D8.statusLabel("changes"))}</span>` : ""}</p><p class="tx">${esc(x.en || x.vi)}</p></div>`;
+    const tag = (x) => (x.kind !== "ask" ? "" : `<span class="tag${x.done ? " ok" : x.answered ? " sent" : ""}">${esc(T(x.done ? "p.nt.done" : x.answered ? "p.nt.answered" : "p.nt.ask"))}</span>`);
     return `<section class="card pt-notes${n ? " has-ask" : ""}" aria-labelledby="ntH" id="caseNotes"><div class="card-head-row"><h2 class="h-caps" id="ntH">${esc(T("p.nt.h"))}</h2></div>
-      ${ns.length ? `<ul>${ns.map((x) => `<li class="${openAsk(x) ? "ask" : ""}"><p class="top"><b>D.EIGHT</b><span>${esc(D8.fmtDate(x.at, true))}</span>${x.kind === "ask" ? `<span class="tag${x.done ? " ok" : ""}">${esc(T(x.done ? "p.nt.done" : "p.nt.ask"))}</span>` : ""}</p>
-        <p class="tx">${esc(noteText(x))}</p></li>`).join("")}</ul>${n ? `<div class="reply">${reply}</div>` : ""}` : `<p class="sub">${esc(T("p.nt.none"))}</p>`}</section>`;
+      ${top.length ? `<ul>${top.map((x) => (x.side === "client" ? `<li>${mine(x)}</li>` : `<li class="${openAsk(x) ? "ask" : ""}"><p class="top"><b>D.EIGHT</b><span>${esc(D8.fmtDate(x.at, true))}</span>${tag(x)}</p>
+        <p class="tx">${esc(noteText(x))}</p>${all.filter((r) => r.side === "client" && r.to === x.id).sort((a, b) => a.id - b.id).map(mine).join("")}${openAsk(x) || (x.kind === "ask" && !x.done && !closed) ? replyForm(x, openAsk(x)) : ""}</li>`)).join("")}</ul>` : `<p class="sub">${esc(T("p.nt.none"))}</p>`}</section>`;
   };
+  // the whole way of the case with the time of every step, rounds of changes included
+  const historyCard = (log, dayOnly) => (!(log || []).length ? "" : `<section class="card pt-log" aria-labelledby="lgH"><h2 class="h-caps" id="lgH">${esc(T("p.lg.h"))}</h2>
+    <ol>${log.map((x, i) => `<li class="${i === log.length - 1 ? "now" : ""}${x.st === "changes" ? " chg" : ""}"><b>${esc(D8.statusLabel(x.st))}</b><time>${esc(D8.fmtDate(x.at, !(dayOnly && x.st === "received")))}</time></li>`).join("")}</ol></section>`);
+  // the 3D design waiting for the customer: approve it, or say what to change
+  const approveBox = (rev) => `<div class="approve"><p>${T("p.ap.p")}</p>${rev}<div class="btns">
+      <button class="btn small" type="button" data-opens="chForm"${PV ? " disabled" : ""}>${esc(T("p.ap.change"))}</button>
+      <button class="btn btn-ok small" type="button" id="approve"${PV ? " disabled" : ""}>${ICON.check}${esc(T("p.ap.ok"))}</button></div>
+      <form class="nt-form" id="chForm" hidden><label class="field-label" for="chText">${esc(T("p.ch.l"))}</label><textarea class="input" id="chText" data-w maxlength="2000" placeholder="${esc(T("p.ch.ph"))}"></textarea>
+        <div class="compose-foot"><p class="hint">${esc(T("p.nt.hint"))}</p><button class="btn btn-primary small" type="submit">${esc(T("p.ch.send"))}</button></div><p class="error" hidden></p></form></div>`;
+  // newest first, and only the newest opens on the page: an old version is never the one looked at by mistake
+  const previewRows = (list, title) => [...(list || [])].reverse().map((p, i) => `<div class="pv"><span class="ic">${ICON.cube}</span><div class="tx"><b>${esc(p.label || title)}</b>
+      <small>${esc(T("p.pv.exp").replace("{d}", D8.fmtDate(p.expires)))}</small></div>
+      <a class="btn btn-primary small" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(T("p.pv.open"))}</a></div>${i ? "" : `
+      <iframe class="case-frame" src="${esc(p.url)}" title="${esc(p.label || title)}" loading="lazy" referrerpolicy="no-referrer"></iframe>`}`).join("");
+  const addZone = () => `<div style="margin-top:16px">${dropZone("addFiles")}<ul class="picked" id="addList"></ul>
+      <div class="progress block" id="addProg" hidden><div class="progress-bar"><i></i></div><p></p></div>
+      <p class="error" id="addErr" hidden></p>
+      <div style="margin-top:12px" id="addBtnWrap" hidden><button class="btn btn-primary small" type="button" id="addBtn"></button></div></div>`;
+  // Everything the customer can do on a case or an order: answer a note, approve, ask for changes, add files. base = its API path;
+  // after(answer) redraws it; upload(files, options) sends the picked files. Not wired in a staff preview.
+  function wireActions(base, after, upload) {
+    const post = (path, body) => D8.api(base + path, { method: "POST", ...(body ? { body } : {}) });
+    view.querySelectorAll("[data-opens]").forEach((b) => b.addEventListener("click", () => { const f = document.getElementById(b.dataset.opens); openForm(f); f.querySelector("textarea").focus(); }));
+    const writes = (f, path, done) => f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const box = f.querySelector("textarea"), btn = f.querySelector("[type=submit]"), er = f.querySelector(".error"), text = box.value.trim();
+      if (text.length < 2) return box.focus();
+      er.hidden = true; D8.busy(btn, true);
+      try { const r = await post(path, { text }); box.value = ""; await after(r); D8.toast(T(done)); }
+      catch (err) { D8.busy(btn, false); er.textContent = err.message; er.hidden = false; }
+    });
+    view.querySelectorAll("form[data-reply]").forEach((f) => writes(f, `/notes/${f.dataset.reply}/reply`, "p.nt.sent"));
+    const ch = document.getElementById("chForm");
+    if (ch) writes(ch, "/changes", "p.ch.sent");
+    // approve (two-step, no browser dialog)
+    const ap = document.getElementById("approve");
+    if (ap) {
+      let armed = false, t;
+      ap.addEventListener("click", async () => {
+        if (!armed) { armed = true; ap.textContent = T("p.ap.sure"); t = setTimeout(() => { armed = false; ap.innerHTML = ICON.check + esc(T("p.ap.ok")); }, 4000); return; }
+        clearTimeout(t); D8.busy(ap, true);
+        try { await after(await post("/approve")); D8.toast(T("p.ap.done")); }
+        catch (err) { D8.busy(ap, false); D8.toast(err.message); }
+      });
+    }
+    let adding = [];
+    const list = document.getElementById("addList"), wrap = document.getElementById("addBtnWrap"), btn = document.getElementById("addBtn");
+    if (!btn) return;
+    const redraw = () => {
+      pickedList(list, adding, (i) => { adding.splice(i, 1); redraw(); });
+      wrap.hidden = !adding.length;
+      btn.textContent = T("p.fl.upload").replace("{n}", adding.length);
+    };
+    wireDrop("addFiles", (fs) => { fs.forEach((f) => { if (!adding.some((x) => sameFile(x, f))) adding.push(f); }); redraw(); });
+    btn.addEventListener("click", async () => {
+      const prog = document.getElementById("addProg"), err = document.getElementById("addErr");
+      err.hidden = true; prog.hidden = false; D8.busy(btn, true); busy = true;
+      try {
+        const out = await upload(adding, { onProgress: (p) => { prog.querySelector("i").style.width = p.pct + "%"; prog.querySelector("p").textContent = p.text; } });
+        busy = false; list.innerHTML = ""; await after(out);
+      } catch (e) { busy = false; D8.busy(btn, false); prog.hidden = true; err.textContent = e.message; err.hidden = false; }
+    });
+  }
   const askChip = (x) => (x.asks ? `<span class="pt-ask">${esc(T("p.nt.ask"))}</span>` : "");
   // what a case costs, as typed by the owner; nothing shows until it is filled in. All cases together: #/costs
   const amt = (n, c) => (c === "VND" ? Math.round(n).toLocaleString("vi-VN") + " ₫" : (c === "USD" || !c ? "US$" : c + " ") + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
@@ -184,6 +260,7 @@
   const stepsHtml = (st, times, dayOnly) => { // dayOnly: an order typed in by the team has a day of receipt, no hour
     const idx = st === "needs_info" ? 0 : STEPS.indexOf(st);
     return STEPS.map((s, i) => {
+      if (s === "quality" && i < idx && !times.quality) return ""; // put up for approval without that step: it is not claimed
       const cls = st === "cancelled" ? "" : i < idx || (i === idx && s === "delivered") ? "done" : i === idx ? "cur" : "", at = cls && times[s];
       return `<li class="${cls}"><span class="dot">${cls === "done" ? ICON.check.replace('width="16" height="16"', 'width="12" height="12"') : ""}</span><span class="lbl">${esc(D8.statusLabel(s))}${at ? `<small>${esc(D8.fmtDate(at, !(dayOnly && s === "received")))}</small>` : ""}</span></li>`;
     }).join("");
@@ -208,7 +285,7 @@
   function drawList(items) {
     const seen = store.get("d8-seen", {}), os = oSeen();
     const first = String(PV && pvInfo ? pvInfo.name : user.greet || user.name || user.email).slice(0, 48); // a preview greets the customer
-    const ACTIVE = ["received", "needs_info", "in_design", "approved"];
+    const ACTIVE = ["received", "needs_info", "in_design", "quality", "approved"];
     const both = [...items, ...orders];
     const counts = {
       all: both.length,
@@ -242,7 +319,7 @@
       return `<a class="pt-row${needs(x) ? " need" : ""}" href="#/case/${esc(x.id)}">
         <div>${needs(x) ? '<span class="attn-dot" aria-hidden="true"></span>' : ""}<span class="id">${esc(x.order || x.id)}</span><span class="ttl">${esc(x.title)}</span></div>
         <span class="meta">${esc(T("p.sent").replace("{d}", D8.fmtDate(x.created)))} · ${esc(T("p.updated").replace("{t}", D8.ago(x.updated)))}</span>
-        <span class="right">${stChip(x.status)}${x.trial ? `<span class="badge-trial">${esc(T("bill.trial"))}</span>` : ""}${askChip(x)}${fresh ? `<span class="new">${esc(T("p.newreply"))}</span>` : ""}</span></a>`;
+        <span class="right">${stChip(stOf(x))}${x.trial ? `<span class="badge-trial">${esc(T("bill.trial"))}</span>` : ""}${askChip(x)}${fresh ? `<span class="new">${esc(T("p.newreply"))}</span>` : ""}</span></a>`;
     };
     // cases and orders together, newest first (without orders the list stays exactly as the server sent it)
     const rows = shownOrders.length
@@ -266,9 +343,9 @@
   }
 
   /* ------------------------------------------------------------ case */
-  let live = null, typingH = null, typingNow = null;
-  // leaving a case: stop the live poll and the typing ping
-  function stopPoll() { if (live) live.stop(); live = null; if (typingH) typingH.detach(); typingH = null; typingNow = null; }
+  let live = null, orderT = null;
+  // leaving a case or an order: stop asking for changes
+  function stopPoll() { if (live) live.stop(); live = null; clearInterval(orderT); orderT = null; }
   async function renderCase(id) {
     stopPoll(); curOrder = null;
     if (!current || current.id !== id) { current = null; loading("case"); }
@@ -281,17 +358,14 @@
     if (PV) return; // a preview reads only: no live poll
     startLive(id);
   }
-  // every 2.5 s: is the designer / customer typing, and has the case changed? The page is redrawn only when it can be
-  // without losing what the customer is writing or picking.
+  // every few seconds: has the case changed? The page is redrawn only when it can be without losing what the customer is
+  // writing or picking.
   function startLive(id) {
     if (live) live.stop();
     live = D8.liveCase({
       jobId: id, version: current && current.updated,
-      onTyping: (t) => { typingNow = t; D8.paintTyping(t); },
       onJob: (j) => {
-        if (!current || current.id !== id || busy) return false;
-        const box = document.getElementById("composer");
-        if ((box && box.value.trim()) || document.querySelector("#addList li")) { D8.chatBub.badge(j, "client"); return false; }
+        if (!current || current.id !== id || busy || unsent()) return false;
         current = j; drawCase(j); return true;
       },
     });
@@ -302,12 +376,9 @@
   function drawCase(j) {
     markSeen(j);
     const st = j.status;
-    const oldBox = document.getElementById("composer"), oldTh = document.getElementById("thread");
-    const draft = oldBox ? oldBox.value : "", hadFocus = !!oldBox && document.activeElement === oldBox;
-    const atBottom = !oldTh || oldTh.scrollHeight - oldTh.scrollTop - oldTh.clientHeight < 80;
-    const times = { received: j.created };
-    for (const m of j.thread || []) if (m.by === "system" && /^status:/.test(m.text)) times[m.text.slice(7)] = m.at;
-    const steps = stepsHtml(st, times);
+    const kept = drafts(), times = j.times || {};
+    if (!j.times) { times.received = j.created; for (const m of j.thread || []) if (m.by === "system" && /^status:/.test(m.text)) times[m.text.slice(7)] = m.at; }
+    const steps = stepsHtml(stOf(j), times);
     const alerts = [];
     if (st === "needs_info") alerts.push(`<div class="pt-alert warn">${ICON.warn}<div>${esc(T("p.c.needs"))}</div></div>`);
     if (st === "cancelled") alerts.push(`<div class="pt-alert mute">${ICON.info}<div>${esc(T("p.c.cancelled"))}</div></div>`);
@@ -316,26 +387,21 @@
     if (st === "approved") alerts.push(`<div class="pt-alert ok">${ICON.check}<div>${esc(T("p.c.approvedOn").replace("{d}", D8.fmtDate(j.approvedAt || j.updated, true)))}</div></div>`);
 
     // the 3D preview is shown inside the case as well as a link to open it on its own
-    const previews = (j.previews || []).map((p) => `<div class="pv"><span class="ic">${ICON.cube}</span><div class="tx"><b>${esc(p.label || j.title)}</b>
-      <small>${esc(T("p.pv.exp").replace("{d}", D8.fmtDate(p.expires)))}</small></div>
-      <a class="btn btn-primary small" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(T("p.pv.open"))}</a></div>
-      <iframe class="case-frame" src="${esc(p.url)}" title="${esc(p.label || j.title)}" loading="lazy" referrerpolicy="no-referrer"></iframe>`).join("");
+    const previews = previewRows(j.previews, j.title);
     const rv = j.rev || { free: 2, used: 0 }, revLeft = Math.max(0, rv.free - rv.used);
     const revLine = `<p class="rev-left">${esc(rv.open ? T("p.ap.revopen") : revLeft ? T("p.ap.rev").replace("{l}", revLeft).replace("{n}", rv.free) : T("p.ap.rev0"))}</p>`;
-    const off = PV ? " disabled" : ""; // a preview shows the buttons the customer gets, switched off
-    const approveBox = st === "review" ? `<div class="approve"><p>${T("p.ap.p")}</p>${revLine}<div class="btns">
-      <button class="btn small" type="button" id="askChanges"${off}>${esc(T("p.ap.change"))}</button>
-      <button class="btn btn-ok small" type="button" id="approve"${off}>${ICON.check}${esc(T("p.ap.ok"))}</button></div></div>` : "";
 
     const files = j.files || [];
     const outs = files.filter((f) => f.kind === "output"), ins = files.filter((f) => f.kind !== "output");
     // HTML results open inside the case (no download needed); the file list keeps the download link
     const htmlOuts = outs.filter((f) => /\.html?$/i.test(f.name));
+    const keptFor = (f) => (f.exp ? T("p.fl.exp").replace("{d}", D8.fmtDate(f.exp)) : D8.keepDays && f.kind !== "output" ? T("p.fl.keepn").replace("{n}", D8.keepDays) : T("p.fl.keep"));
     const fileRow = (f) => {
       const ext = (f.name.split(".").pop() || "").slice(0, 4);
+      if (f.st === "gone") return `<li class="gone"><span class="ext">${esc(ext)}</span><div class="nm"><b title="${esc(f.name)}">${esc(f.name)}</b><small>${esc(D8.size(f.size))} · ${esc(T("p.fl.gone"))}</small></div></li>`;
       const canDel = !PV && f.kind !== "output" && CLIENT_DELETE.includes(st);
       return `<li class="${f.kind === "output" ? "out" : ""}"><span class="ext">${esc(ext)}</span><div class="nm"><b title="${esc(f.name)}">${esc(f.name)}</b>
-        <small>${esc(D8.size(f.size))} · ${esc(D8.fmtDate(f.at))} · ${esc(f.exp ? T("p.fl.exp").replace("{d}", D8.fmtDate(f.exp)) : T("p.fl.keep"))}</small></div>
+        <small>${esc(D8.size(f.size))} · ${esc(D8.fmtDate(f.at))} · ${esc(keptFor(f))}</small></div>
         <a class="iconbtn" href="/api/jobs/${esc(j.id)}/files/${esc(f.fid)}" download="${esc(f.name)}" aria-label="${esc(T("p.fl.dl"))} ${esc(f.name)}" title="${esc(T("p.fl.dl"))}">${ICON.dl}</a>
         ${canDel ? `<button class="iconbtn del" type="button" data-del="${esc(f.fid)}" aria-label="${esc(T("p.fl.del"))} ${esc(f.name)}" title="${esc(T("p.fl.del"))}">${ICON.trash}</button>` : ""}</li>`;
     };
@@ -348,11 +414,11 @@
         ${sentLocked ? `<span class="iconbtn is-locked" title="${esc(T("p.o.lockshort"))}" aria-label="${esc(T("p.o.lockshort"))}">${ICON.lock}</span>`
           : `<a class="iconbtn" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="${esc(T("p.fl.dl"))} ${esc(f.name)}" title="${esc(T("p.fl.dl"))}">${ICON.dl}</a>`}</li>`;
     };
-    const nZip = files.length + (sentLocked ? 0 : sent.length);
+    const nZip = files.filter((f) => f.st !== "gone").length + (sentLocked ? 0 : sent.length);
     const canUpload = !PV && CLIENT_UPLOAD.includes(st);
 
-    const readLang = D8.lang === "vi" ? "vi" : "en";
-    const thread = D8.threadHtml(j, "client", readLang);
+    // what was written before the chat was closed (2026-12-22) stays readable
+    const readLang = D8.lang === "vi" ? "vi" : "en", talk = { ...j, thread: (j.thread || []).filter((m) => m.by !== "system") };
 
     const det = [
       ["p.dt.service", svcLabel(j.service)], ["p.dt.teeth", j.teeth ? j.teeth + " (" + (j.numbering === "UNS" ? "Universal" : "FDI") + ")" : ""],
@@ -364,16 +430,16 @@
       .map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("");
     page(band(`<div><a class="pt-back" href="#/">${ICON.back}${esc(T("p.back"))}</a>
         <h1>${esc(j.title)}</h1><p class="muted" style="margin:8px 0 0;color:var(--on-brand-2)">${esc(j.order ? T("p.order").replace("{c}", j.order) : j.id)} · ${esc(T("p.c.sent").replace("{d}", D8.fmtDate(j.created)))}</p></div>
-        <div>${stChip(st)}</div>`), `
+        <div>${stChip(stOf(j))}</div>`), `
       <ol class="pt-steps" aria-label="Progress">${steps}</ol>
       ${alerts.join("")}
       <div class="pt-grid">
         <div>
-          ${notesCard(j.updates, `<button class="btn btn-primary small" type="button" id="noteReply"${off}>${esc(T("p.nt.reply"))}</button>`)}
+          ${notesCard(j.updates, ["delivered", "cancelled"].includes(st))}
           <section class="card" aria-labelledby="pvH">
             <h2 class="h-caps" id="pvH">${esc(T("p.pv.h"))}</h2>
             ${previews ? "" : `<p class="sub">${esc(T("p.pv.none"))}</p>`}
-            ${previews}${approveBox}
+            ${previews}${st === "review" ? approveBox(revLine) : ""}
           </section>
           <section class="card" aria-labelledby="flH">
             <div class="card-head-row"><h2 class="h-caps" id="flH">${esc(T("p.fl.h"))}</h2>
@@ -383,26 +449,10 @@
             ${sent.length && sentLocked ? `<p class="hint pt-lockline">${ICON.lock}<span>${esc(T("p.o.lockcase"))}</span></p>` : ""}
             <p class="grp">${esc(T("p.fl.in"))}</p>
             ${ins.length ? `<ul class="files">${ins.map(fileRow).join("")}</ul>` : `<p class="muted" style="margin:0 0 6px">${esc(T("p.fl.none"))}</p>`}
-            ${canUpload ? `<div style="margin-top:16px">${dropZone("addFiles")}<ul class="picked" id="addList"></ul>
-              <div class="progress block" id="addProg" hidden><div class="progress-bar"><i></i></div><p></p></div>
-              <p class="error" id="addErr" hidden></p>
-              <div style="margin-top:12px" id="addBtnWrap" hidden><button class="btn btn-primary small" type="button" id="addBtn"></button></div></div>`
-              : `<p class="hint">${esc(T("p.fl.closed"))}</p>`}
+            ${canUpload ? addZone() : `<p class="hint">${esc(T("p.fl.closed"))}</p>`}
           </section>
-          ${D8.chatBub.html(T("p.ms.h"))}
-          <section class="card chat-panel" aria-labelledby="chatH" id="chatPanel">
-            ${D8.chatBub.head(T("p.ms.h"), T("chat.close"))}
-            <p class="sub"><a href="${esc(D8.waLink(T("p.ms.wamsg").replace("{id}", j.id)))}" target="_blank" rel="noopener">${esc(T("p.ms.wa"))}</a></p>
-            <div class="thread-tools"><label class="tr-auto" hidden><input type="checkbox" data-tr-auto> ${esc(T("tr.auto"))}</label><button type="button" data-tr-all hidden>${esc(T("tr.all"))}</button></div>
-            <div class="thread" id="thread">${thread || `<p class="muted" style="margin:0">${esc(T("p.ms.none"))}</p>`}</div>
-            ${D8.typingHtml(typingNow)}
-            <form class="compose" id="composeForm">
-              <label class="sr-only" for="composer">${esc(T("p.ms.ph"))}</label>
-              <textarea class="input" id="composer" maxlength="4000" placeholder="${esc(T("p.ms.ph"))}"${off}></textarea>
-              <div class="compose-foot"><p class="hint">${esc(T("p.ms.hint"))}</p><button class="btn btn-primary small" type="submit" id="sendMsg"${off}>${esc(T("p.ms.send"))}</button></div>
-              <p class="error" id="msgErr" hidden></p>
-            </form>
-          </section>
+          ${talk.thread.length ? `<section class="card pt-old"><details${j.order ? "" : " open"}><summary class="h-caps">${esc(T("p.old.h"))}</summary><p class="sub">${esc(T("p.old.p"))}</p>
+            <div class="thread-tools"><button type="button" data-tr-all hidden>${esc(T("tr.all"))}</button></div><div class="thread" id="thread">${D8.threadHtml(talk, "client", readLang)}</div></details></section>` : ""}
         </div>
         <aside>
           <section class="card" aria-labelledby="dtH">
@@ -411,22 +461,21 @@
             ${j.notes ? `<p class="grp" style="margin-top:20px">${esc(T("p.dt.notes"))}</p><p class="notes">${esc(j.notes)}</p>` : ""}
             ${(j.links || []).length ? `<p class="grp" style="margin-top:20px">${esc(T("p.dt.links"))}</p><div class="links">${j.links.map((l) => `<a href="${esc(l)}" target="_blank" rel="noopener noreferrer">${esc(l)}</a>`).join("")}</div>` : ""}
           </section>
+          ${historyCard(j.log)}
           ${costCard(j.cost)}
+          <section class="card"><h2 class="h-caps">${esc(T("p.o.ask.h"))}</h2><p class="sub" style="margin:10px 0 14px">${esc(T("p.c.ask.p"))}</p>
+            <a class="btn small" href="${esc(D8.waLink(T("p.ms.wamsg").replace("{id}", j.order || j.id)))}" target="_blank" rel="noopener">${D8.ICON_CHAT.replace("<svg ", '<svg width="16" height="16" ')}WhatsApp · Danny Do</a></section>
         </aside>
       </div>`);
 
     const th = document.getElementById("thread");
-    if (atBottom) th.scrollTop = th.scrollHeight;
-    if (!PV) D8.wireThread(th, j, readLang); // (a translation is saved on the case: not from a preview)
-    D8.chatBub.wire(j, "client");
+    if (th && !PV) D8.wireThread(th, talk, readLang); // (a translation is saved on the case: not from a preview)
     wireCase(j);
-    const nb = document.getElementById("composer");
-    if (nb && draft) nb.value = draft;
-    if (nb && hadFocus) nb.focus();
+    putBack(kept);
   }
 
   function dropZone(id) {
-    return `<label class="drop compact" id="${id}Zone">${ICON.up}<strong>${esc(T("p.drop.t"))}</strong><span>${esc(T("p.drop.s"))}</span><span>${esc(T("p.drop.dicom"))}</span>
+    return `<label class="drop compact" id="${id}Zone">${ICON.up}<strong>${esc(T("p.drop.t"))}</strong><span>${esc(T("p.drop.s")).replace("{max}", `<span class="f-max">${esc(D8.maxText())}</span>`)}</span><span>${esc(T("p.drop.dicom"))}</span>
       <input type="file" id="${id}" multiple></label>`;
   }
   function wireDrop(id, onFiles) {
@@ -447,29 +496,14 @@
     if (zip) zip.addEventListener("click", async () => {
       zip.disabled = true;
       try {
-        await D8.downloadZip([...(j.files || []).map((f) => ({ name: f.name, url: `/api/jobs/${j.id}/files/${f.fid}` })),
+        await D8.downloadZip([...(j.files || []).filter((f) => f.st !== "gone").map((f) => ({ name: f.name, url: `/api/jobs/${j.id}/files/${f.fid}` })),
           ...(j.sentLocked ? [] : (j.sent || []).map((f) => ({ name: f.name, url: f.url })))], j.id + ".zip",
           (i, n) => { zip.textContent = T("zip.busy").replace("{i}", i).replace("{n}", n); });
       } catch (err) { D8.toast(err.message); }
       zip.disabled = false; zip.innerHTML = ICON.dl + esc(T("zip.btn"));
     });
-    if (PV) return; // a preview: downloads only (no approval, file change, message or typing signal)
-    // answer a note, or ask for changes: opens the chat of this case (a corner bubble until then) at its message box
-    const writeTo = (ph) => { D8.chatBub.setOpen(j, "client", true); const c = document.getElementById("composer"); c.placeholder = T(ph); setTimeout(() => c.focus(), 250); };
-    const nr = document.getElementById("noteReply");
-    if (nr) nr.addEventListener("click", () => writeTo("p.nt.replyph"));
-    // approve (two-step, no browser dialog)
-    const ap = document.getElementById("approve");
-    if (ap) {
-      let armed = false, t;
-      ap.addEventListener("click", async () => {
-        if (!armed) { armed = true; ap.textContent = T("p.ap.sure"); t = setTimeout(() => { armed = false; ap.innerHTML = ICON.check + esc(T("p.ap.ok")); }, 4000); return; }
-        clearTimeout(t); D8.busy(ap, true);
-        try { current = (await D8.api(`/api/jobs/${j.id}/approve`, { method: "POST" })).job; D8.toast(T("p.ap.done")); drawCase(current); }
-        catch (err) { D8.busy(ap, false); D8.toast(err.message); }
-      });
-      document.getElementById("askChanges").addEventListener("click", () => writeTo("p.ms.phc"));
-    }
+    if (PV) return; // a preview: downloads only (no approval, file change or answer)
+    wireActions(`/api/jobs/${j.id}`, (r) => { current = r.job; if (live) live.sync(current); drawCase(current); }, (files, opts) => D8.uploadJobFiles(j.id, files, opts));
     // delete own files (two-step)
     view.querySelectorAll("[data-del]").forEach((b) => {
       let armed = false;
@@ -480,52 +514,11 @@
         catch (err) { b.disabled = false; D8.toast(err.message); }
       });
     });
-    // add files
-    let adding = [];
-    const list = document.getElementById("addList"), wrap = document.getElementById("addBtnWrap"), btn = document.getElementById("addBtn");
-    const redraw = () => {
-      if (!list) return;
-      pickedList(list, adding, (i) => { adding.splice(i, 1); redraw(); });
-      wrap.hidden = !adding.length;
-      btn.textContent = T("p.fl.upload").replace("{n}", adding.length);
-    };
-    wireDrop("addFiles", (fs) => { fs.forEach((f) => { if (!adding.some((x) => sameFile(x, f))) adding.push(f); }); redraw(); });
-    if (btn) btn.addEventListener("click", async () => {
-      const prog = document.getElementById("addProg"), err = document.getElementById("addErr");
-      err.hidden = true; prog.hidden = false; D8.busy(btn, true); busy = true;
-      try {
-        const out = await D8.uploadJobFiles(j.id, adding, { onProgress: (p) => { prog.querySelector("i").style.width = p.pct + "%"; prog.querySelector("p").textContent = p.text; } });
-        busy = false; current = out.job; drawCase(current);
-      } catch (e) {
-        busy = false; D8.busy(btn, false); prog.hidden = true; err.textContent = e.message; err.hidden = false;
-      }
-    });
-    // messages
-    const form = document.getElementById("composeForm"), box = document.getElementById("composer"), send = document.getElementById("sendMsg");
-    if (typingH) typingH.detach();
-    typingH = D8.typingHelper(j.id, box);
-    box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } });
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const text = box.value.trim();
-      if (!text) return box.focus();
-      const err = document.getElementById("msgErr");
-      err.hidden = true; D8.busy(send, true);
-      try {
-        if (typingH) typingH.stop();
-        current = (await D8.api(`/api/jobs/${j.id}/messages`, { method: "POST", body: { text } })).job;
-        box.value = ""; // sent: the box is empty (drawCase keeps a draft, so clear it first)
-        if (live) live.sync(current);
-        drawCase(current);
-        const c = document.getElementById("composer"); c && c.focus();
-        D8.done(document.getElementById("sendMsg"), T("p.ms.sent"));
-      } catch (ex) { D8.busy(send, false); err.textContent = ex.message; err.hidden = false; }
-    });
   }
 
   /* ------------------------------------------------------------ order (entered by the team) */
-  // The final files the designer sent, the status and the details. No chat, no designer; the cost only as the owner typed it; with "pay first" on the
-  // customer record the files download once D.EIGHT releases them (the names and pictures still show).
+  // The same page as a portal case: every step, the notes, the 3D design to approve, files both ways and the cost as the owner typed
+  // it. Never a name of the team. With "pay first" on the customer record the files download once D.EIGHT releases them (the names and pictures still show).
   let curOrder = null, v3dP = null;
   const loadViewer = () => v3dP || (v3dP = D8.view3d ? Promise.resolve(D8.view3d) : new Promise((res, rej) => {
     const s = document.createElement("script"); s.src = "/viewer3d.js?v=2026-11-25.1"; s.async = true;
@@ -546,11 +539,20 @@
     }
     if (curOrder.case && ID_RE.test(curOrder.case)) { location.replace("#/case/" + curOrder.case); return; }
     drawOrder(curOrder);
+    if (PV) return;
+    clearInterval(orderT);
+    orderT = setInterval(async () => { // the order page follows the team's work too, every 15 s
+      if (document.hidden || busy || !curOrder || curOrder.id !== id) return;
+      try {
+        const o = (await D8.api("/api/my/orders/" + id)).order;
+        if (curOrder && curOrder.id === id && !unsent() && !view.querySelector("#o3dHost:not([hidden])") && JSON.stringify(o) !== JSON.stringify(curOrder)) { curOrder = o; drawOrder(o); }
+      } catch (err) { if (err.status === 401 || err.status === 404) clearInterval(orderT); }
+    }, 15000);
   }
   function drawOrder(o) {
     const s = oSeen(); s[o.id] = Math.max(o.filesAt || 0, ...(o.updates || []).map((n) => n.updated)); const ks = Object.keys(s); if (ks.length > 300) delete s[ks[0]]; store.set("d8-oseen", s);
     if (orders.length) bellOrders(s);
-    const st = o.status, base = ap(`/api/my/orders/${o.id}`) + "/files/";
+    const kept = drafts(), st = o.status, base = ap(`/api/my/orders/${o.id}`) + "/files/", mine = o.mine || [], open = !["approved", "delivered", "cancelled"].includes(st);
     const steps = stepsHtml(st, o.times || {}, true);
     const files = o.files || [], locked = !!o.locked, n3d = files.filter((f) => is3dName(f.name)).length;
     const alerts = [];
@@ -568,6 +570,9 @@
     const det = [["p.dt.order", o.code], ["p.dt.service", svcLabel(o.service)], ["p.o.ref", o.ref], ["p.o.patient", o.patient], ["p.o.doctor", o.doctor], ["p.o.clinic", o.clinic],
       ["p.dt.teeth", o.teeth], ["p.dt.material", o.material], ["p.dt.shade", o.shade], ["p.o.received", o.received ? D8.fmtDate(o.received) : ""], ["p.o.delivered", o.delivered ? D8.fmtDate(o.delivered, true) : ""]]
       .filter((r) => r[1]).map(([k, v]) => `<div><dt>${esc(T(k))}</dt><dd>${esc(v)}</dd></div>`).join("");
+    const mineRow = (f) => { const ext = (f.name.split(".").pop() || "").slice(0, 4);
+      return `<li class="${f.gone ? "gone" : ""}"><span class="ext">${esc(ext)}</span><div class="nm"><b title="${esc(f.name)}">${esc(f.name)}</b><small>${esc(D8.size(f.size))} · ${esc(f.gone ? T("p.fl.gone") : D8.fmtDate(f.at, true))}</small></div>
+        ${f.gone ? "" : `<a class="iconbtn" href="${esc(base + f.fid)}" download="${esc(f.name)}" aria-label="${esc(T("p.fl.dl"))} ${esc(f.name)}" title="${esc(T("p.fl.dl"))}">${ICON.dl}</a>`}</li>`; };
     page(band(`<div><a class="pt-back" href="#/">${ICON.back}${esc(T("p.back"))}</a>
         <h1>${esc(orderTitle(o))}</h1><p class="muted" style="margin:8px 0 0;color:var(--on-brand-2)">${esc(T("p.order").replace("{c}", o.code))}${o.received ? " · " + esc(T("p.o.recv").replace("{d}", D8.fmtDate(o.received))) : ""}</p></div>
         <div>${stChip(st)}</div>`), `
@@ -575,21 +580,28 @@
       ${alerts.join("")}
       <div class="pt-grid">
         <div>
-          ${notesCard(o.updates, `<a class="btn btn-primary small" href="${esc(orderWa(T("p.nt.wamsg").replace("{c}", o.code)))}" target="_blank" rel="noopener">${esc(T("p.nt.replywa"))}</a>`)}
+          ${notesCard(o.updates, ["delivered", "cancelled"].includes(st))}
+          ${(o.previews || []).length || st === "review" ? `<section class="card" aria-labelledby="pvH"><h2 class="h-caps" id="pvH">${esc(T("p.pv.h"))}</h2>${previewRows(o.previews, orderTitle(o)) || `<p class="sub">${esc(T("p.pv.sent"))}</p>`}${st === "review" ? approveBox("") : ""}</section>` : ""}
           <section class="card" aria-labelledby="ofH" id="oFiles">
             <div class="card-head-row"><h2 class="h-caps" id="ofH">${esc(T("p.fl.out"))}</h2>
               ${files.length > 1 && !locked ? `<button class="btn small" type="button" id="oZip">${ICON.dl}${esc(T("zip.btn"))}</button>` : ""}</div>
             ${files.length ? `<ul class="files">${files.map(row).join("")}</ul>` : `<p class="sub">${esc(T("p.o.nofiles.p"))}</p>`}
             ${n3d && !locked ? `<div class="po-3d"><button class="btn small" type="button" id="o3dBtn" aria-expanded="false">${ICON.cube.replace('width="22" height="22"', 'width="16" height="16"')}${esc(T(n3d > 1 ? "p.o.v3dn" : "p.o.v3d").replace("{n}", Math.min(n3d, 4)))}</button><div id="o3dHost" hidden></div></div>` : ""}
           </section>
+          ${mine.length || (open && !PV) ? `<section class="card" aria-labelledby="omH" id="oMine"><h2 class="h-caps" id="omH">${esc(T("p.fl.in"))}</h2>${mine.length ? `<ul class="files">${mine.map(mineRow).join("")}</ul>` : `<p class="sub">${esc(T("p.o.addp"))}</p>`}
+            ${open && !PV ? addZone() : ""}</section>` : ""}
         </div>
         <aside>
           <section class="card" aria-labelledby="odH"><h2 class="h-caps" id="odH" style="margin-bottom:16px">${esc(T("p.o.dt"))}</h2><dl class="dl">${det}</dl></section>
+          ${historyCard(o.log, true)}
           ${costCard(o.cost)}
           <section class="card"><h2 class="h-caps">${esc(T("p.o.ask.h"))}</h2><p class="sub" style="margin:10px 0 14px">${esc(T("p.o.ask.p"))}</p>
             <a class="btn small" id="oAskWa" href="${esc(orderWa(T("p.o.wamsg").replace("{c}", o.code)))}" target="_blank" rel="noopener">${D8.ICON_CHAT.replace("<svg ", '<svg width="16" height="16" ')}WhatsApp · D.EIGHT</a></section>
         </aside>
       </div>`);
+    if (!PV) wireActions("/api/my/orders/" + o.id, async () => { curOrder = (await D8.api("/api/my/orders/" + o.id)).order; drawOrder(curOrder); },
+      async (files, opts) => { const at = `/api/my/orders/${o.id}/files`; return D8.api(at, { method: "POST", body: { files: await D8.uploadParts(at, files, opts) } }); });
+    putBack(kept);
     const zip = document.getElementById("oZip");
     if (zip) zip.addEventListener("click", async () => {
       zip.disabled = true;

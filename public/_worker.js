@@ -21,7 +21,7 @@ const QUOTA_BYTES = 1024 * 1024 * 1024; // KV free plan storage (1 GB)
 const ALLOWED_DAYS = [7, 14, 30];
 const DEFAULT_DAYS = 30;
 const DAY_MS = 86400000;
-const ASSET_VERSION = "2026-12-22.1"; // bump with brand.css changes
+const ASSET_VERSION = "2026-12-22.2"; // bump with brand.css changes
 const MSG_DAILY_CAP = 30;      // contact messages stored per day (protects the 1,000 KV writes/day free quota)
 const MSG_KEEP_DAYS = 180;     // contact messages are deleted automatically after this
 const MSG_ID_RE = /^[0-9]{13}[A-Za-z0-9]{6}$/;
@@ -37,7 +37,6 @@ const CHUNK_MAX = 20 * 1024 * 1024;                // bytes per stored file chun
 const FILE_MAX_PARTS = 15;                         // 300 MB per file after compression
 const JOB_FILES_MAX = 300 * 1024 * 1024;           // stored bytes per job
 const FILE_KEEP_DAYS = 60;                         // files in KV expire after this; files in R2 stay with the case
-const THREAD_MAX = 400;
 const TRIAL_CASES = 2;                             // a new customer's first cases are a free trial
 const TRIAL_CREDIT_USD = 50;                       // ...worth up to this much in total
 // "check": the customer paid (provider said so) or says they paid another way; D.EIGHT confirms it.
@@ -56,7 +55,7 @@ const isLocal = (h) => h === "localhost" || h === "127.0.0.1";
 function siteOf(settings, url) {
   const main = settings.siteHost || "";
   const origin = !main ? url.origin : isLocal(main) ? `${url.protocol}//${main}${url.port ? ":" + url.port : ""}` : "https://" + main;
-  return { main, here: !!main && url.hostname === main, origin, revOpen: settings.revOpen !== false, rev: settings.freeRevisions };
+  return { main, here: !!main && url.hostname === main, origin, revOpen: settings.revOpen !== false, rev: settings.freeRevisions, clean: settings.cleanDays || 0 };
 }
 function robotsOpen(origin) {
   return ["# Search engines may read the homepage, the About page and the legal pages; the portal, the workspace and the tools stay private.",
@@ -73,6 +72,9 @@ async function publicPage(res, site, env) {
   // legal pages say how long files are kept: with the case in R2, 60 days in KV
   const keep = env && env.FILES ? "r2" : "kv";
   html = html.replace(/<!--store:(r2|kv)-->([\s\S]*?)<!--\/store:\1-->/g, (m, k, inner) => (k === keep ? inner : ""));
+  // …or, when the owner switched the cleaning on, that scans are deleted some days after delivery
+  html = html.replace(/<!--clean:(on|off)-->([\s\S]*?)<!--\/clean:\1-->/g, (m, k, inner) => (k === (site.clean ? "on" : "off") ? inner : ""))
+    .replace(/(<span class="clean-n">)\d+(<\/span>)/g, "$1" + (site.clean || 90) + "$2");
   // revisions: "until you approve" (the page as written) or a fixed number. The fixed-number wording sits in comments
   // <!--rev:count ... /rev:count--> next to each <!--rev:open-->...<!--/rev:open--> block.
   html = site.revOpen
@@ -212,6 +214,7 @@ async function handleApi(request, env, url) {
   }
   if (path === "/api/config" && method === "GET") {
     return json({ googleClientId: conf(env).clientId, trialCases: TRIAL_CASES, trialCredit: TRIAL_CREDIT_USD, translate: !!env.AI, fileStore: activeStore(env),
+      fileMB: caseMax(env) / 1048576, keepDays: env.FILES ? (await loadSettings(env)).cleanDays : 0,
       freeRevisions: (await loadSettings(env)).freeRevisions, revOpen: (await loadSettings(env)).revOpen !== false,
       proof: { cases: (await loadSettings(env)).proofCases || 0, quotes: (await loadSettings(env)).quotes || [] },
       ...(turnstileOn(env) ? { turnstile: env.TURNSTILE_SITE_KEY } : {}),
@@ -308,7 +311,8 @@ async function handleApi(request, env, url) {
       try { return await previewAs(request, env, url, who); }
       catch (err) { if (err && err.status) return json({ error: err.message }, err.status); throw err; }
     }
-    return handleJobs(request, env, url, who);
+    try { return await handleJobs(request, env, url, who); }
+    catch (err) { if (err && err.status) return json({ error: err.message }, err.status); throw err; }
   }
 
   /* ---- workspace (staff) ---- */
@@ -649,9 +653,9 @@ const PERMS = [
   ["cases.notes", "Chat nội bộ theo mã đơn (KTV, QC, quản trị)", "Thiết kế & QC"],
   ["cases.deliver", "Gửi bản 3D và giao file cho khách", "Thiết kế & QC"],
   ["cases.delete", "Xóa file trong ca", "Thiết kế & QC"],
-  ["cases.chat_read", "Đọc tin nhắn với khách", "Tin nhắn"],
-  ["cases.chat", "Nhắn tin cho khách", "Tin nhắn"],
-  ["ai.use", "Công cụ AI (tóm tắt, gợi ý trả lời)", "Tin nhắn"],
+  ["cases.chat_read", "Đọc tin nhắn cũ với khách (KTV không đọc được)", "Trao đổi với khách"],
+  ["cases.chat", "Viết và duyệt note cho khách trên mọi đơn", "Trao đổi với khách"],
+  ["ai.use", "Công cụ AI (tóm tắt ca)", "Trao đổi với khách"],
   ["billing.view", "Xem giá, tiền của đơn, công nợ", "Tiền"],
   ["billing.edit", "Sửa giá đơn, ghi nhận tiền khách trả", "Tiền"],
   ["pricing.manage", "Mã hàng và bảng giá theo khách", "Tiền"],
@@ -909,7 +913,7 @@ const RX_FIELDS = {
 };
 const SERVICE_NAMES = [...Object.keys(RX_FIELDS), "Trial case", "Something else"];
 // The case as plain text for the AI (no file contents, only names).
-function caseContext(job, maxMsgs = 30) {
+function caseContext(job, notes = [], maxMsgs = 30) {
   const lines = [
     "Case " + job.id + ": " + job.title, "Service: " + (job.service || "-"),
     "Teeth: " + (job.teeth || "-") + " (" + (job.numbering === "UNS" ? "Universal" : "FDI") + " numbering)",
@@ -926,6 +930,10 @@ function caseContext(job, maxMsgs = 30) {
   if (msgs.length) {
     lines.push("", "Messages (oldest first):");
     for (const m of msgs) lines.push((m.by === "admin" ? "D.EIGHT" : "Customer") + ": " + String(m.text).slice(0, 1200));
+  }
+  if (notes.length) {
+    lines.push("", "Notes on the case (oldest first):");
+    for (const n of notes) lines.push((n.side === "client" ? (n.kind === "change" ? "Customer asks for changes" : "Customer answers") : "D.EIGHT") + ": " + String(n.vi || n.en).slice(0, 1200));
   }
   return lines.join("\n");
 }
@@ -964,6 +972,7 @@ async function hmacSha256(key, msg) {
   const k = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg)));
 }
+let SIGN_KEY = { id: "", k: null };
 // Presigned URL for one request. headers: lower-case names (host and whatever must match the request exactly).
 export async function sigv4Presign({ method, host, path, headers, accessKey, secret, region, service, date, expires }) {
   const amz = date.toISOString().replace(/[:-]|\.\d{3}/g, "");        // 20130524T000000Z
@@ -977,15 +986,23 @@ export async function sigv4Presign({ method, host, path, headers, accessKey, sec
   const canonicalHeaders = names.map((h) => h + ":" + String(headers[h]).trim() + "\n").join("");
   const canonicalRequest = [method, path, canonicalQuery, canonicalHeaders, signedHeaders, "UNSIGNED-PAYLOAD"].join("\n");
   const stringToSign = ["AWS4-HMAC-SHA256", amz, scope, hexOf(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalRequest)))].join("\n");
-  let k = await hmacSha256("AWS4" + secret, day);
-  for (const part of [region, service, "aws4_request"]) k = await hmacSha256(k, part);
-  const signature = hexOf(await hmacSha256(k, stringToSign));
+  // the signing key is the same for a whole day: made once, not for each of up to 45 parts (the free plan allows 10 ms of CPU)
+  const id = [secret, day, region, service].join("\n");
+  if (SIGN_KEY.id !== id) {
+    SIGN_KEY = { id, k: (async () => {
+      let k = await hmacSha256("AWS4" + secret, day);
+      for (const part of [region, service, "aws4_request"]) k = await hmacSha256(k, part);
+      return k;
+    })() };
+  }
+  const signature = hexOf(await hmacSha256(await SIGN_KEY.k, stringToSign));
   return `https://${host}${path}?${canonicalQuery}&X-Amz-Signature=${signature}`;
 }
 function r2Direct(env) {
   if (!env.FILES || !env.R2_ACCESS_KEY_ID || !env.R2_SECRET_ACCESS_KEY || !env.R2_ACCOUNT_ID) return null;
   return { accessKey: env.R2_ACCESS_KEY_ID, secret: env.R2_SECRET_ACCESS_KEY, account: env.R2_ACCOUNT_ID, bucket: env.R2_BUCKET || R2_BUCKET_DEFAULT };
 }
+const r2PresignParts = (cfg, keyOf, sizes) => { const now = new Date(); return Promise.all(sizes.map((s, n) => r2PresignPart(cfg, keyOf(n), s, now))); };
 // one part of one file: the signature covers its exact size, so the bytes sent must be the size asked for
 async function r2PresignPart(cfg, key, size, now = new Date()) {
   const host = `${cfg.account}.r2.cloudflarestorage.com`;
@@ -1025,7 +1042,7 @@ function jobMeta(job) {
     sz: Math.round((job.files || []).reduce((t, f) => t + (f.stored || 0), 0) / 1048576),
     sv: String(job.service || "").slice(0, 40), on: String(job.ownerName || "").slice(0, 40), tr: job.trial ? 1 : 0,
     p: typeof job.price === "number" ? job.price : null, py: job.pay || "",
-    d: String(job.designer || "").slice(0, 120), q: String(job.qcBy || "").slice(0, 120), g: job.stage || "", oc: normCode(job.order), oi: job.orderId || 0 };
+    d: String(job.designer || "").slice(0, 120), q: String(job.qcBy || "").slice(0, 120), g: job.stage || "", ...(job.revise ? { rv: 1 } : {}), oc: normCode(job.order), oi: job.orderId || 0 };
 }
 // ---- Where portal cases live: D1 (table jobs) when the database is bound, else Workers KV ("job:<id>").
 // Owner's choice 2026-10-26, after the team test: in KV the last save wins and every Cloudflare location keeps its own
@@ -1221,16 +1238,18 @@ async function copyKvFile(env, id, fid, ctx) {
 }
 const jobItem = (id, m) => ({ id, owner: m.o, title: m.t, status: m.s, created: m.c, updated: m.u, lastBy: m.lb, storedMB: m.sz || 0,
   service: m.sv || "", ownerName: m.on || "", trial: !!m.tr, price: m.p ?? null, pay: m.py || "",
-  designer: m.d || "", qcBy: m.q || "", stage: m.g || "", order: normCode(m.oc), orderId: m.oi || 0 });
+  designer: m.d || "", qcBy: m.q || "", stage: m.g || "", ...(m.rv ? { revise: true } : {}), order: normCode(m.oc), orderId: m.oi || 0 });
 // (the customer's own list: no price, no payment state)
-const ownItem = (id, m) => ({ id, owner: m.o, title: m.t, status: m.s, created: m.c, updated: m.u, lastBy: m.lb, storedMB: m.sz || 0,
+// (step = the status as the customer follows it: the quality check is a step of its own, without who does it)
+const custStep = (status, stage) => (status === "in_design" && (stage === "qc" || stage === "ready") ? "quality" : status);
+const ownItem = (id, m) => ({ id, owner: m.o, title: m.t, status: m.s, step: custStep(m.s, m.g), created: m.c, updated: m.u, lastBy: m.lb, storedMB: m.sz || 0,
   service: m.sv || "", ownerName: m.on || "", trial: !!m.tr, order: normCode(m.oc), ...(m.oi ? { oid: m.oi } : {}) });
 // how many of D.EIGHT's notes wait for the customer's answer, and when the last one was written (one query for a whole list)
 async function withNoteCounts(DB, items) {
   const ids = items.map((x) => x.oid).filter(Boolean);
   if (ids.length) {
-    const by = new Map((await rows(DB.prepare(`SELECT order_id, SUM(kind = 'ask' AND done = 0) AS ask, COUNT(*) AS n, MAX(updated) AS at FROM order_notes
-      WHERE order_id IN (SELECT value FROM json_each(?)) GROUP BY order_id`).bind(JSON.stringify(ids)))).map((r) => [r.order_id, r]));
+    const by = new Map((await rows(DB.prepare(`SELECT order_id, SUM(kind = 'ask' AND done = 0 AND answered = 0) AS ask, COUNT(*) AS n, MAX(at) AS at FROM order_notes
+      WHERE order_id IN (SELECT value FROM json_each(?)) AND side = 'd8' AND ok = 1 GROUP BY order_id`).bind(JSON.stringify(ids)))).map((r) => [r.order_id, r]));
     for (const x of items) { const r = by.get(x.oid); if (r) Object.assign(x, { notes: r.n, asks: r.ask || 0, notesAt: r.at || 0 }); }
   }
   for (const x of items) delete x.oid;
@@ -1308,7 +1327,7 @@ async function listJobs(env, owner, who) {
     // each staff member sees the cases their permissions allow, without fields they may not see
     items = items.filter((j) => staffSees(who, j)).map((j) => {
       if (!who.can("cases.customer")) j.owner = "";
-      if (!seesCust(who)) j.ownerName = "";
+      if (!seesCust(who)) { j.title = mask(j.title, custTerms({ customer_name: j.ownerName })); j.ownerName = ""; }
       if (!who.can("billing.view")) { j.price = null; j.pay = ""; }
       return j;
     });
@@ -1326,7 +1345,7 @@ async function jobView(env, job, who = null) {
     const m = await env.CASES.get("meta:" + pid, "json");
     if (m && m.e > Date.now()) previews.push({ id: pid, label: m.l || "", expires: m.e, url: "/v/" + pid });
   }
-  const { ai, payTries, price, due, team, designer, qcBy, stage, qc, revFree, revUsed, needsOrder, ...rest } = job;
+  const { ai, payTries, price, due, team, designer, qcBy, stage, qc, revFree, revUsed, needsOrder, revise, ...rest } = job;
   if (rest.order) rest.order = normCode(rest.order);
   // free revisions: the number set for this case; else what Settings say: until the customer approves (open), or the usual
   // number. used = times sent back to design
@@ -1335,7 +1354,7 @@ async function jobView(env, job, who = null) {
   rest.files = (rest.files || []).map((f) => (f.st === "r2" && f.exp ? { ...f, exp: 0 } : f)); // R2 files are kept with the case
   const num = (v) => (typeof v === "number" ? v : null);
   if (who) {
-    const v = { ...rest, designer: designer || "", qcBy: qcBy || "", stage: stage || "", qc: qc || null, previews,
+    const v = { ...rest, designer: designer || "", qcBy: qcBy || "", stage: stage || "", qc: qc || null, previews, ...(revise ? { revise: 1 } : {}),
       team: who.can("cases.notes") ? team || [] : [] };
     if (who.can("billing.view")) Object.assign(v, { price: num(price), due: num(due), payTries: payTries || [] });
     else { delete v.pay; delete v.paid; }
@@ -1343,7 +1362,18 @@ async function jobView(env, job, who = null) {
     if (!who.can("cases.customer")) v.owner = "";
     if (!who.can("cases.chat_read")) v.thread = (v.thread || []).filter((m) => m.by === "system");
     if (!who.can("billing.view")) v.thread = (v.thread || []).filter((m) => !isPayLine(m));
-    if (!seesCust(who)) { v.ownerName = ""; v.thread = (v.thread || []).map((m) => (m.by === "client" ? { ...m, name: "Khách hàng" } : m)); }
+    // what this person can do on the case: the KTV of the case puts up the 3D design and hands over the files (owner's request 2026-12-22)
+    v.can = { deliver: jobOut(who, job), input: canAddInput(who) };
+    if (!seesCust(who)) { // a KTV or QC: what the work needs, nothing that says who the customer is
+      const terms = await jobTerms(env, job), m = (s) => mask(s, terms);
+      v.ownerName = "";
+      for (const k of ["title", "notes", "material", "shade", "teeth"]) if (v[k]) v[k] = m(v[k]);
+      if (v.rx) v.rx = Object.fromEntries(Object.entries(v.rx).map(([k, x]) => [k, typeof x === "string" ? m(x) : x]));
+      v.files = v.files.map((f) => (f.kind === "input" ? { ...f, name: m(f.name) } : f));
+      v.linkCount = (v.links || []).length; v.links = []; // a shared folder shows its owner's name
+      v.thread = (v.thread || []).filter((x) => x.by === "system");
+      if (v.ai) v.ai = { ...v.ai, sum: m(v.ai.sum || "") };
+    }
     return v;
   }
   // the customer: no internal files, notes or workflow; of the money only the cost the owner typed for them (cost, below)
@@ -1355,17 +1385,34 @@ async function jobView(env, job, who = null) {
   rest.sent = [];
   if (job.orderId && env.DB) try {
     const DB = await bookDb(env), base = "/api/my/orders/" + job.orderId + "/files/";
-    const [fl, pf, nl] = await DB.batch([DB.prepare(MY_ORDER_FILES).bind(job.orderId),
+    const [fl, pf, nl, ll, sl] = await DB.batch([DB.prepare(MY_ORDER_FILES).bind(job.orderId),
       DB.prepare("SELECT o.*, c.pay_first AS pay_first FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = ?").bind(job.orderId),
-      DB.prepare(MY_NOTES).bind(job.orderId)]);
+      DB.prepare(MY_NOTES).bind(job.orderId), DB.prepare(LOG_SQL).bind(job.orderId), DB.prepare(STEP_SQL).bind(job.orderId)]);
     const ord = (pf.results || [])[0];
     rest.sent = (fl.results || []).map((f) => ({ fid: f.fid, name: f.name, size: f.size, at: f.final_at, url: base + f.fid, ...(f.th ? { thumb: base + f.fid + "/thumb" } : {}) }));
     rest.sentLocked = !!ord && filesLocked(ord, !!ord.pay_first);
     rest.updates = (nl.results || []).map(myNote);
-    if (ord) rest.cost = myCost(ord);
+    if (ord) { rest.cost = myCost(ord); rest.log = custLog(ord, ll.results || [], jobLines(job).concat(sl.results || [])); rest.times = stepTimes(rest.log); }
   } catch (err) { console.error("sent files", err && err.message); }
   delete rest.orderId;
-  return { ...rest, previews, assigned: !!designer };
+  return { ...rest, step: custStep(job.status, stage), previews, assigned: !!designer };
+}
+// the status lines a case kept in its own thread before the order log (2026-12-22), in the shape orderTimes reads
+const jobLines = (job) => (job.thread || []).filter((m) => m.by === "system" && /^status:(?:in_design|review|approved)$/.test(m.text || "")).map((m) => ({ at: m.at, text: "Trạng thái: " + m.text.slice(7).replace("in_design", "design") }));
+// who may put the 3D design up for approval and hand over the files of a case: whoever delivers, or the KTV of the case (never QC alone)
+const jobOut = (who, job) => who.viaKey || who.can("cases.deliver") || (who.can("cases.design") && !!who.email && job.designer === who.email);
+// who may put files into a case for the customer (sent by link or by email): people who see customers
+const canAddInput = (who) => who.viaKey || (seesCust(who) && (who.can("orders.edit") || who.can("cases.assign") || who.can("cases.deliver")));
+// has the customer got a final file of this case yet? (on the case itself, or sent from its order)
+async function hasFinal(env, job) {
+  if ((job.files || []).some((f) => f.kind === "output")) return true;
+  return !!(env.DB && job.orderId && (await (await bookDb(env)).prepare("SELECT 1 AS x FROM order_files WHERE order_id = ? AND final = 1 LIMIT 1").bind(job.orderId).first()));
+}
+// the names to blank in this case (its customer record, clinic, doctor and the name of the account that sent it)
+async function jobTerms(env, job) {
+  let o = null;
+  if (env.DB && job.orderId) try { o = await (await bookDb(env)).prepare("SELECT o.clinic, o.doctor, c.name AS customer_name, c.contact AS customer_contact FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = ?").bind(job.orderId).first(); } catch {}
+  return custTerms({ ...(o || {}), more: [job.ownerName] });
 }
 const isPayLine = (m) => m.by === "system" && /^pay:/.test(m.text || "");
 
@@ -1433,11 +1480,10 @@ async function handleJobs(request, env, url, who) {
   }
 }
 
-// Live chat poll (every 2–3 s while a case is open): the case version and who is typing. Reads one small row when D1 is on.
-const TYPING_MS = 4000;
+// Has this case changed? Asked every few seconds while its page is open.
 async function caseState(env, who, id) {
   let job;
-  if (jobsInD1(env)) {
+  if (jobsInD1(env)) { // one small row
     if (!JOB_ID_RE.test(id)) return json({ error: "Case not found." }, 404);
     const r = await (await bookDb(env)).prepare("SELECT owner, designer, qc_by, stage, updated FROM jobs WHERE id = ?").bind(id).first();
     job = r ? { id, owner: r.owner, designer: r.designer, qcBy: r.qc_by, stage: r.stage, updated: r.updated } : null;
@@ -1445,15 +1491,7 @@ async function caseState(env, who, id) {
   if (!job) return json({ error: "Case not found." }, 404);
   const isOwner = !!(!who.viaKey && who.email && job.owner === who.email);
   if (!isOwner && !staffSees(who, job)) return json({ error: "Case not found." }, 404);
-  const by = isOwner ? "client" : "admin";
-  let typing = null;
-  if (jobsInD1(env) && (by === "client" || who.can("cases.chat_read"))) {
-    const other = by === "client" ? "admin" : "client";
-    const t = await (await bookDb(env)).prepare("SELECT name, at FROM typing WHERE job = ? AND side = ? AND at > ?")
-      .bind(id, other, Date.now() - TYPING_MS).first();
-    if (t) typing = { side: other, name: other === "admin" ? "D.EIGHT" : seesCust(who) ? t.name || "" : "Khách hàng" };
-  }
-  return json({ state: { updated: job.updated, typing } });
+  return json({ state: { updated: job.updated } });
 }
 
 async function caseRequest(request, env, url, who, m, memo) {
@@ -1476,35 +1514,19 @@ async function caseRequest(request, env, url, who, m, memo) {
 
   if (sub === "" && method === "GET") return json({ job: await jobView(env, job, viewer) });
 
-  // "… is typing": pinged while the composer has text (at most every 2 s); stops when empty or after a message
-  if (sub === "/typing" && method === "POST") {
-    if (!isOwner && !who.can("cases.chat")) return nope();
-    if (!jobsInD1(env)) return json({ ok: true });
-    let b; try { b = await request.json(); } catch { b = {}; }
-    const DB = await bookDb(env);
-    if (b.on) await DB.prepare("INSERT INTO typing (job, side, name, at) VALUES (?, ?, ?, ?) ON CONFLICT (job, side) DO UPDATE SET name = excluded.name, at = excluded.at")
-      .bind(job.id, by, by === "client" ? clip(who.name, 100) : "D.EIGHT", Date.now()).run();
-    else await DB.prepare("DELETE FROM typing WHERE job = ? AND side = ?").bind(job.id, by).run();
-    return json({ ok: true });
-  }
-
-  if (sub === "/messages" && method === "POST") {
+  // The chat between the customer and the team is closed (owner's request 2026-12-22): notes instead (order_notes), and what was
+  // written before stays readable. The customer answers a note here, approves, or asks for changes (below).
+  if ((sub === "/messages" || sub === "/typing" || sub === "/suggest") && method === "POST") return json({ error: isOwner ? "Messages are closed. Please answer the note on this case or contact D.EIGHT on WhatsApp." : "Đã bỏ khung chat với khách. Viết note cho khách trên ca này." }, 410);
+  const orderRow = async () => (job.orderId && env.DB ? (await bookDb(env)).prepare(ORDER_SELECT + " WHERE o.id = ?").bind(job.orderId).first() : null);
+  const answer = sub.match(/^\/notes\/(\d+)\/reply$/);
+  if (answer && method === "POST") {
+    if (!isOwner) return json({ error: "Only the customer can answer a note." }, 403);
     let b; try { b = await request.json(); } catch { return json({ error: "Bad request." }, 400); }
-    const text = clip(b.text, 4000);
-    if (!text) return json({ error: "Empty message." }, 400);
-    if (!isOwner && !who.can("cases.chat")) return nope();
-    const msg = { by, name: by === "admin" ? "D.EIGHT" : clip(who.name, 100), text, at: Date.now() };
-    const original = clip(b.original, 4000);
-    if (original && original !== text && (b.originalLang === "vi" || b.originalLang === "en")) {
-      msg.tr = { [b.originalLang]: original };
-      msg.lang = b.originalLang === "vi" ? "en" : "vi"; // language of the sent text
-    }
-    job.thread.push(msg);
-    if (job.thread.length > THREAD_MAX) job.thread = job.thread.slice(-THREAD_MAX);
-    job.updated = Date.now(); job.lastBy = by;
-    await saveJob(env, job);
-    if (jobsInD1(env)) await (await bookDb(env)).prepare("DELETE FROM typing WHERE job = ? AND side = ?").bind(job.id, by).run().catch(() => {});
-    return json({ job: await jobView(env, job, viewer) });
+    const o = await orderRow();
+    if (!o) return json({ error: "Note not found." }, 404);
+    await clientReply(env, await bookDb(env), o, +answer[1], b.text, who.name, memo);
+    await touchJobForFiles(env, job.id, Date.now(), "client");
+    return json({ job: await jobView(env, (await loadJob(env, job.id)) || job, viewer) });
   }
 
   // AI: Vietnamese work summary for the designer (kept on the case until regenerated)
@@ -1514,33 +1536,17 @@ async function caseRequest(request, env, url, who, m, memo) {
       "Trình bày đúng 3 phần, mỗi ý một dòng bắt đầu bằng \"- \":\nTÓM TẮT: loại ca, răng, vật liệu, hạn giao.\nYÊU CẦU THIẾT KẾ: mọi yêu cầu cụ thể của bác sĩ (thông số, hệ implant, kênh vít, tiếp xúc, khớp cắn, thẩm mỹ), kể cả yêu cầu chỉnh sửa trong tin nhắn; ghi rõ yêu cầu mới nhất nếu có thay đổi.\n" +
       "CẦN HỎI LẠI: thông tin còn thiếu hoặc mâu thuẫn (ghi \"- Không có\" nếu đủ).\nGiữ nguyên số răng, số đo, tên hãng. Không bịa thông tin không có trong ca. Viết ngắn gọn.";
     let text;
-    try { text = await (memo.ai ||= aiChat(env, [{ role: "system", content: system }, { role: "user", content: caseContext(job) }], { maxTokens: 1200, vi: true })); }
+    const notes = env.DB && job.orderId ? await rows((await bookDb(env)).prepare("SELECT side, kind, vi, en FROM order_notes WHERE order_id = ? ORDER BY id DESC LIMIT 30").bind(job.orderId)) : [];
+    try { text = await (memo.ai ||= aiChat(env, [{ role: "system", content: system }, { role: "user", content: caseContext(job, notes.reverse()) }], { maxTokens: 1200, vi: true })); }
     catch (err) { return json({ error: err.message, code: err.code || "" }, err.status || 502); }
     job.ai = { ...(job.ai || {}), sum: text.slice(0, 6000), sumAt: Date.now(), sumUpd: job.updated };
     await saveJob(env, job);
-    return json({ summary: job.ai.sum, at: job.ai.sumAt });
+    return json({ summary: seesCust(who) ? job.ai.sum : mask(job.ai.sum, await jobTerms(env, job)), at: job.ai.sumAt });
   }
 
-  // AI: draft a reply to the customer in English with a Vietnamese copy (nothing is sent)
-  if (sub === "/suggest" && method === "POST") {
-    if (!need("ai.use")) return nope();
-    let b; try { b = await request.json(); } catch { b = {}; }
-    const hint = clip(b.hint, 600);
-    const system = "You write replies from D.EIGHT, a remote dental CAD design team, to a dental lab or clinic about one case. Read the case and the conversation, " +
-      "then draft a short, warm and professional reply to the customer's latest message in English (2 to 5 sentences). Answer only from the case information; " +
-      "never promise dates, prices or design results that are not stated, and never mention AI. If something must be checked, say we will confirm. " +
-      (hint ? "The designer wants the reply to say: " + hint + ". " : "") +
-      "Return ONLY JSON: {\"en\": \"the reply in English\", \"vi\": \"a faithful Vietnamese translation of the reply\"}.";
-    let out;
-    try { out = parseJsonLoose(await aiChat(env, [{ role: "system", content: system }, { role: "user", content: caseContext(job, 16) }], { maxTokens: 900, vi: true })); }
-    catch (err) { return json({ error: err.message, code: err.code || "" }, err.status || 502); }
-    if (!out || !out.en) return json({ error: "AI không soạn được câu trả lời, thử lại." }, 502);
-    return json({ en: clip(out.en, 3000), vi: clip(out.vi, 3000) });
-  }
-
-  // translate one message for the person viewing it; the result is kept on the message for everyone
+  // translate one old message for the person viewing it; the result is kept on the message for everyone
   if (sub === "/translate" && method === "POST") {
-    if (!isOwner && !who.can("cases.chat_read")) return nope();
+    if (!isOwner && !(who.can("cases.chat_read") && seesCust(who))) return nope();
     let b; try { b = await request.json(); } catch { return json({ error: "Bad request." }, 400); }
     const to = b.to === "vi" ? "vi" : "en";
     const msg = (job.thread || []).find((x) => x.at === b.at && x.by !== "system");
@@ -1591,7 +1597,9 @@ async function caseRequest(request, env, url, who, m, memo) {
       if (!email) return "";
       return (await staffFor(env, email)) ? email : null;
     };
-    const d = await pick(b.designer), q = await pick(b.qcBy);
+    // auto: the KTV with the least open work who takes this service
+    const d = b.auto ? (memo.d ||= await pickDesigner(env, await bookDb(env), job.service)) : await pick(b.designer), q = b.auto ? job.qcBy || "" : await pick(b.qcBy);
+    if (b.auto && !d) return json({ error: "Chưa có KTV nào nhận được ca này. Xem lại Cài đặt › Phân ca tự động." }, 409);
     if (d === null || q === null) return json({ error: "Người được giao phải là nhân sự đang hoạt động." }, 400);
     if (d === (job.designer || "") && q === (job.qcBy || "")) return json({ job: await jobView(env, job, viewer) });
     const now = Date.now();
@@ -1613,7 +1621,7 @@ async function caseRequest(request, env, url, who, m, memo) {
     if (b.action === "submit") {
       if (!who.can("cases.design") || !(mine(job.designer) || who.can("cases.all") || who.viaKey)) return nope();
       if (!(job.files || []).some((f) => f.kind === "design")) return json({ error: "Tải file thiết kế lên trước khi gửi QC." }, 409);
-      job.stage = "qc"; job.qc = { state: "pending", at: Date.now(), by: "" };
+      job.stage = "qc"; job.qc = { state: "pending", at: Date.now(), by: "" }; delete job.revise;
       teamNote(note || "", "submit");
     } else if (b.action === "pass" || b.action === "fail") {
       if (!who.can("cases.qc") || !(mine(job.qcBy) || !job.qcBy || who.can("cases.all") || who.viaKey)) return nope();
@@ -1648,15 +1656,16 @@ async function caseRequest(request, env, url, who, m, memo) {
 
   // design files approved by QC become files the customer can download
   if (sub === "/promote" && method === "POST") {
-    if (!need("cases.deliver")) return nope();
+    if (isOwner || !jobOut(who, job)) return nope();
     let b; try { b = await request.json(); } catch { return json({ error: "Bad request." }, 400); }
     const fids = new Set(Array.isArray(b.fids) ? b.fids : []);
     let moved = 0;
-    for (const f of job.files || []) if (f.kind === "design" && fids.has(f.fid)) { f.kind = "output"; moved++; }
+    for (const f of job.files || []) if (f.kind === "design" && f.st !== "gone" && fids.has(f.fid)) { f.kind = "output"; moved++; }
     if (!moved && !b.deliver) return json({ error: "Chọn ít nhất một file thiết kế." }, 400);
-    const now = Date.now();
-    if (b.deliver && job.status !== "delivered") { job.status = "delivered"; job.thread.push({ by: "system", name: "", text: "status:delivered", at: now }); }
-    if (b.deliver) job.stage = "done";
+    const now = Date.now(), end = b.deliver || (moved > 0 && job.status === "approved"); // approved + the final files out = delivered
+    if (end && !who.can("cases.deliver") && !who.viaKey && !(await hasFinal(env, job))) return json({ error: "Gửi file hoàn chỉnh cho khách trước rồi mới bấm bàn giao." }, 409);
+    if (end && job.status !== "delivered") jobDelivered(job, now);
+    if (end) job.stage = "done";
     teamNote("deliver:" + moved, "deliver");
     job.updated = now; job.lastBy = "admin";
     await saveJob(env, job);
@@ -1664,15 +1673,20 @@ async function caseRequest(request, env, url, who, m, memo) {
     return json({ job: await jobView(env, job, viewer) });
   }
 
-  if (sub === "/approve" && method === "POST") {
+  // the customer's decision on the 3D design: approve, or ask for changes {text} (back to the KTV, one revision used)
+  if ((sub === "/approve" || sub === "/changes") && method === "POST") {
     if (by !== "client") return json({ error: "Only the customer can approve." }, 403);
+    const what = sub.slice(1), text = what === "changes" ? clip((await request.json().catch(() => ({}))).text, CLIENT_NOTE_LEN) : "";
+    if (what === "changes" && text.length < 3) return json({ error: "Please describe what to change." }, 400);
     if (job.status !== "review") return json({ error: "This design is not waiting for approval." }, 409);
-    const now = Date.now();
-    job.status = "approved"; job.approvedAt = now; job.updated = now; job.lastBy = "client";
-    job.thread.push({ by: "system", name: "", text: "status:approved", at: now });
-    await saveJob(env, job);
-    await syncJobOrder(env, job, { by: "", name: "Khách hàng", text: "Khách đã duyệt thiết kế" });
-    return json({ job: await jobView(env, job, viewer) });
+    const o = await orderRow();
+    if (o) await clientDecide(env, await bookDb(env), o, what, text, who.name);
+    else { // no order book (KV only): the words stay on the case itself
+      const now = Date.now();
+      if (what === "changes") { jobAskChanges(job, now); job.thread.push({ by: "client", name: clip(who.name, 100), text, at: now }); } else jobApprove(job, now);
+      await saveJob(env, job);
+    }
+    return json({ job: await jobView(env, (await loadJob(env, job.id)) || job, viewer) });
   }
 
   // free revisions for this case (the owner decides): { free: number | null (= the usual number), used: number }
@@ -1701,8 +1715,8 @@ async function caseRequest(request, env, url, who, m, memo) {
     if (!JOB_STATUSES.includes(b.status)) return json({ error: "Trạng thái không hợp lệ." }, 400);
     if (b.status !== job.status) {
       const now = Date.now();
-      // sent back to design from review = the customer asked for changes: one revision used
-      if (job.status === "review" && b.status === "in_design") job.revUsed = Math.min(REV_MAX, (job.revUsed || 0) + 1);
+      // sent back to design from review = the customer asked for changes (told us another way): one revision used
+      if (job.status === "review" && b.status === "in_design") { job.revUsed = Math.min(REV_MAX, (job.revUsed || 0) + 1); if (job.designer) { job.stage = "fix"; job.revise = 1; job.qc = null; } }
       job.status = b.status; job.updated = now; job.lastBy = "admin";
       if (b.status === "approved" && !job.approvedAt) job.approvedAt = now;
       job.thread.push({ by: "system", name: "", text: "status:" + b.status, at: now });
@@ -1713,7 +1727,7 @@ async function caseRequest(request, env, url, who, m, memo) {
   }
 
   if (sub === "/previews" && method === "POST") {
-    if (!need("cases.deliver")) return nope();
+    if (isOwner || !jobOut(who, job)) return nope();
     let b; try { b = await request.json(); } catch { return json({ error: "Bad request." }, 400); }
     if (!ID_RE.test(b.linkId || "")) return json({ error: "Mã link không hợp lệ." }, 400);
     job.previews = (job.previews || []).filter((p) => p !== b.linkId);
@@ -1722,7 +1736,7 @@ async function caseRequest(request, env, url, who, m, memo) {
       if (!meta && !b.trust) return json({ error: "Không tìm thấy link 3D này (link vừa tạo có thể cần khoảng 1 phút)." }, 404);
       job.previews.push(b.linkId);
       if (["received", "needs_info", "in_design"].includes(job.status)) {
-        job.status = "review";
+        job.status = "review"; delete job.revise;
         job.thread.push({ by: "system", name: "", text: "status:review", at: Date.now() });
       }
       job.lastBy = "admin";
@@ -1737,30 +1751,27 @@ async function caseRequest(request, env, url, who, m, memo) {
   if (sub === "/files/presign" && method === "POST") {
     let b; try { b = await request.json(); } catch { return json({ error: "Bad request." }, 400); }
     const sizes = Array.isArray(b.sizes) ? b.sizes.map((x) => +x) : [];
-    if (!FID_RE.test(b.fid || "") || !sizes.length || sizes.length > FILE_MAX_PARTS || sizes.some((x) => !(x > 0 && x <= CHUNK_MAX))) return json({ error: "Bad request." }, 400);
+    if (!FID_RE.test(b.fid || "") || !sizes.length || sizes.length > maxParts(env) || sizes.some((x) => !(x > 0 && x <= CHUNK_MAX))) return json({ error: "Bad request." }, 400);
     if (by === "client" && !["received", "needs_info", "in_design", "review"].includes(job.status)) return json({ error: "This case is closed for new files." }, 409);
-    if (by === "admin" && !(who.can("cases.design") || who.can("cases.deliver"))) return nope();
+    if (by === "admin" && !(who.can("cases.design") || who.can("cases.deliver") || canAddInput(who))) return nope();
     const used = (job.files || []).reduce((t, x) => t + (x.stored || 0), 0);
-    if (used + sizes.reduce((t, x) => t + x, 0) > JOB_FILES_MAX) return json({ error: "This case has reached its storage limit (300 MB)." }, 413);
+    if (used + sizes.reduce((t, x) => t + x, 0) > caseMax(env)) return json({ error: "This case has reached its storage limit (" + tooMuch(env) + ")." }, 413);
     const cfg = r2Direct(env);
-    if (!cfg) return json({ urls: null });
-    const urls = [];
-    for (let n = 0; n < sizes.length; n++) urls.push(await r2PresignPart(cfg, partKey(job.id, b.fid, n), sizes[n]));
-    return json({ urls, expires: PRESIGN_SECONDS });
+    return json(cfg ? { urls: await r2PresignParts(cfg, (n) => partKey(job.id, b.fid, n), sizes), expires: PRESIGN_SECONDS } : { urls: null });
   }
 
   // file chunk upload: PUT /api/jobs/<id>/files/<fid>/<n>
   let f = sub.match(/^\/files\/([A-Za-z0-9]{10})\/(\d{1,2})$/);
   if (f && method === "PUT") {
     const n = +f[2];
-    if (n >= FILE_MAX_PARTS) return json({ error: "File too large." }, 413);
+    if (n >= maxParts(env)) return json({ error: "File too large." }, 413);
     const len = parseInt(request.headers.get("Content-Length") || "0", 10);
     if (!len) return json({ error: "Empty upload." }, 400);
     if (len > CHUNK_MAX + 1024) return json({ error: "Chunk too large." }, 413);
     if (by === "client" && !["received", "needs_info", "in_design", "review"].includes(job.status)) return json({ error: "This case is closed for new files." }, 409);
-    if (by === "admin" && !(who.can("cases.design") || who.can("cases.deliver"))) return nope();
+    if (by === "admin" && !(who.can("cases.design") || who.can("cases.deliver") || canAddInput(who))) return nope();
     const used = (job.files || []).reduce((t, x) => t + (x.stored || 0), 0);
-    if (used + len > JOB_FILES_MAX) return json({ error: "This case has reached its storage limit (300 MB)." }, 413);
+    if (used + len > caseMax(env)) return json({ error: "This case has reached its storage limit (" + tooMuch(env) + ")." }, 413);
     const data = await request.arrayBuffer();
     await partStore(env, activeStore(env)).put(partKey(job.id, f[1], n), data);
     return json({ ok: true });
@@ -1770,15 +1781,16 @@ async function caseRequest(request, env, url, who, m, memo) {
   if (sub === "/files" && method === "POST") {
     let b; try { b = await request.json(); } catch { return json({ error: "Bad request." }, 400); }
     const list = Array.isArray(b.files) ? b.files.slice(0, 30) : [];
-    // staff upload either internal design files (for QC) or final files for the customer
-    const kind = by === "client" ? "input" : b.kind === "design" ? "design" : "output";
+    // staff upload internal design files (for QC), final files for the customer, or the customer's own files that came by link or email
+    const kind = by === "client" || b.kind === "input" ? "input" : b.kind === "design" ? "design" : "output";
+    if (by === "admin" && kind === "input" && !canAddInput(who)) return nope();
     if (kind === "design" && !who.can("cases.design")) return nope();
-    if (by === "admin" && (kind === "output" || b.deliver) && !who.can("cases.deliver")) return nope();
-    const now = Date.now();
+    if (by === "admin" && (kind === "output" || b.deliver) && !jobOut(who, job)) return nope();
+    const now = Date.now(), had = (job.files || []).some((x) => x.kind === "input");
     let added = 0;
     for (const x of list) {
       if (!FID_RE.test(x.fid || "") || (job.files || []).some((y) => y.fid === x.fid)) continue;
-      const parts = Math.max(1, Math.min(FILE_MAX_PARTS, parseInt(x.parts, 10) || 1));
+      const parts = Math.max(1, Math.min(maxParts(env), parseInt(x.parts, 10) || 1));
       const st = activeStore(env);
       if (!(await partStore(env, st).exists(partKey(job.id, x.fid, parts - 1)))) continue;
       job.files.push({ fid: x.fid, name: clip(x.name, 160) || "file", size: Math.max(0, +x.size || 0), stored: Math.max(0, +x.stored || 0),
@@ -1788,13 +1800,15 @@ async function caseRequest(request, env, url, who, m, memo) {
     if (added || (by === "admin" && b.deliver)) {
       job.updated = now; job.lastBy = by;
       if (kind === "design" && added) teamNote("upload:" + added, "upload");
-      if (by === "admin" && b.deliver && job.status !== "delivered") {
-        job.stage = job.stage ? "done" : job.stage;
-        job.status = "delivered";
-        job.thread.push({ by: "system", name: "", text: "status:delivered", at: now });
-      }
+      const end = by === "admin" && kind === "output" && (b.deliver || (added > 0 && job.status === "approved")); // approved + the final files out = delivered
+      if (end && job.status !== "delivered") { const s = job.stage; jobDelivered(job, now); job.stage = s ? "done" : s; }
+      // the customer's files are in: the case goes to a KTV by itself (Settings › Phân ca tự động)
+      if (job.needsOrder && !job.orderId) await orderForNewJob(env, job);
+      const routed = kind === "input" && added ? await routeJob(env, job) : null;
       await saveJob(env, job);
-      if (by === "admin") await syncJobOrder(env, job, b.deliver ? { by: actor, name: who.name, text: "Giao file cho khách" } : null);
+      const ev = routed || (end ? { by: actor, name: who.name, text: "Giao file cho khách" }
+        : kind === "input" && added && (had || by === "admin") ? { by: by === "admin" ? actor : "", name: by === "admin" ? who.name : "Khách hàng", text: (by === "admin" ? "Đưa file của khách vào ca: " : "Khách gửi thêm file: ") + added } : null);
+      if (by === "admin" || ev) await syncJobOrder(env, job, ev);
     }
     return json({ job: await jobView(env, job, viewer), added });
   }
@@ -1805,6 +1819,8 @@ async function caseRequest(request, env, url, who, m, memo) {
     const file = (job.files || []).find((x) => x.fid === f[1]);
     if (!file || (isOwner && file.kind === "design")) return json({ error: "File not found." }, 404);
     if (!isOwner && file.kind === "input" && !who.can("cases.files")) return nope();
+    if (file.st === "gone") return json({ error: "This file was removed after the case was delivered. / File này đã được dọn sau khi giao ca." }, 410);
+    if (!isOwner && file.kind === "input" && !seesCust(who)) file.name = mask(file.name, await jobTerms(env, job)); // (the case is not saved here)
     const inline = !isOwner && url.searchParams.get("view") === "1" && /\.html?$/i.test(file.name);
     const store = partStore(env, file.st || "kv");
     const first = await store.stream(partKey(job.id, file.fid, 0));
@@ -1841,7 +1857,7 @@ async function caseRequest(request, env, url, who, m, memo) {
     const file = (job.files || []).find((x) => x.fid === f[1]);
     if (!file) return json({ error: "File not found." }, 404);
     if (by === "client" && (file.kind !== "input" || !["received", "needs_info"].includes(job.status))) return json({ error: "Not allowed." }, 403);
-    if (by === "admin" && !(who.can("cases.delete") || (file.kind === "design" && file.by === actor && who.can("cases.design")))) return nope();
+    if (by === "admin" && !(who.can("cases.delete") || (["design", "output"].includes(file.kind) && file.by === actor && who.can("cases.design")))) return nope();
     const store = partStore(env, file.st || "kv");
     await Promise.all(Array.from({ length: file.parts }, (_, i) => store.del(partKey(job.id, file.fid, i))));
     job.files = job.files.filter((x) => x.fid !== file.fid);
@@ -1861,7 +1877,7 @@ async function caseRequest(request, env, url, who, m, memo) {
 // The tables are created automatically the first time the database is used.
 // Free plan limits kept in mind: 50 queries per request (bulk work uses json_each), 100 bound values per query.
 
-const DB_VERSION = 12;
+const DB_VERSION = 13;
 const VN_MS = 7 * 3600 * 1000;
 const vnDay = (ms) => new Date(ms + VN_MS).toISOString().slice(0, 10);
 const dayStart = (day) => Date.parse(day + "T00:00:00Z") - VN_MS;      // 00:00 in Vietnam, as ms
@@ -2028,6 +2044,19 @@ async function migrateV12(DB) {
     catch (err) { if (!/duplicate column|already exists/i.test(String(err && err.message))) throw err; }
   }
 }
+// v13 (owner's request 2026-12-22): the whole way of a case without a chat box. order_log = every step an order reached and
+// when; order_notes also carries the customer's answers and change requests (side 'client', reply_to), whether a note is
+// released to the customer (ok, Settings › noteReview) and when the customer answered it.
+const SCHEMA_V13 = [`CREATE TABLE IF NOT EXISTS order_log (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL, at INTEGER NOT NULL, st TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS order_log_o ON order_log (order_id, id)`];
+const SCHEMA_V13_NOTES = ["side TEXT NOT NULL DEFAULT 'd8'", "reply_to INTEGER NOT NULL DEFAULT 0", "ok INTEGER NOT NULL DEFAULT 1", "answered INTEGER NOT NULL DEFAULT 0"].map((c) => "ALTER TABLE order_notes ADD COLUMN " + c);
+async function migrateV13(DB) {
+  await DB.batch(SCHEMA_V13.map((s) => DB.prepare(s)));
+  for (const sql of SCHEMA_V13_NOTES) {
+    try { await DB.prepare(sql).run(); }
+    catch (err) { if (!/duplicate column|already exists/i.test(String(err && err.message))) throw err; }
+  }
+}
 // v11 (2026-11-25): "show prices" on the customer record. Not used since 2026-12-22 (no money on the customer's side); the column stays.
 const SCHEMA_V11 = [`ALTER TABLE customers ADD COLUMN show_prices INTEGER NOT NULL DEFAULT 0`];
 async function migrateV11(DB) {
@@ -2082,6 +2111,7 @@ async function bookDb(env) {
     if (v < 10) await migrateV10(env.DB);
     if (v < 11) await migrateV11(env.DB);
     if (v < 12) await migrateV12(env.DB);
+    if (v < 13) await migrateV13(env.DB);
     if (v < DB_VERSION) await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(String(DB_VERSION)).run();
     DB_SCHEMA_OK = DB_VERSION;
   }
@@ -2111,7 +2141,11 @@ function insertNextCode(DB, cols, o, tail = "") {
 /* ---- settings (KV, work without the database) */
 // revOpen (owner's rule 2026-11-11): revisions are free until the customer approves; off = the fixed number freeRevisions.
 // proofCases / quotes: what the homepage may show as proof (cases designed, customers' own words); empty = that part stays hidden.
-const SETTINGS_DEFAULT = { autoTrial: false, spamWords: "", blockEmails: "", siteHost: "", freeRevisions: 2, revOpen: true, proofCases: 0, quotes: [] };
+// autoAssign / routing (owner's request 2026-12-22): a portal case with its files goes to a KTV by itself; routing says per KTV
+// (email) which services they take (none listed = all), how many open orders at most (0 = no limit), or off = not automatic.
+// noteReview: a KTV's note waits for the owner before the customer sees it. cleanDays: scans and working files of an order are
+// deleted that many days after delivery (0 = never; final files, notes and the prescription always stay).
+const SETTINGS_DEFAULT = { autoAssign: true, routing: {}, noteReview: false, cleanDays: 0, autoTrial: false, spamWords: "", blockEmails: "", siteHost: "", freeRevisions: 2, revOpen: true, proofCases: 0, quotes: [] };
 const QUOTES_MAX = 3;
 // how long a design takes, counted from a complete case (owner's rule 2026-11-11; cases come in 24/7). The pages carry the same figures.
 const TURNAROUND = { single: "6–8", arch: "8–12" };
@@ -2152,8 +2186,124 @@ const filesLocked = (o, payFirst) => !!payFirst && o.status !== "cancelled" && o
 const NOTES_MAX = 40, NOTE_LEN = 1200;
 const canNote = (who, o) => canSendFiles(who, o) || who.can("cases.chat");
 const freeNote = (who) => who.viaKey || who.can("cases.chat") || who.can("cases.deliver");
-const MY_NOTES = "SELECT id, kind, vi, en, at, updated, done FROM order_notes WHERE order_id = ? ORDER BY id DESC";
-const myNote = (n) => ({ id: n.id, kind: n.kind, vi: n.vi, en: n.en || n.vi, at: n.at, updated: n.updated, done: !!n.done });
+const MY_NOTES = "SELECT id, side, kind, reply_to, vi, en, at, updated, done, answered FROM order_notes WHERE order_id = ? AND ok = 1 ORDER BY id DESC";
+const myNote = (n) => ({ id: n.id, side: n.side, kind: n.kind, vi: n.vi, en: n.en || n.vi, at: n.at, updated: n.updated, done: !!n.done, answered: n.answered || 0, ...(n.reply_to ? { to: n.reply_to } : {}) });
+// Without a chat box the customer has three controlled ways to write on a case: answer a note that asks something, ask for changes
+// when the 3D design waits for approval, and add files. What they write reaches the KTV with contacts and names blanked (mask).
+const REPLY_MAX = 6, CLIENT_NOTE_LEN = 2000;
+const VI_LETTERS = /[ăâđêôơưĂÂĐÊÔƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/;
+async function toVi(env, text) {
+  if (VI_LETTERS.test(text)) return text;
+  try { return clip(await translateText(env, text, "vi"), CLIENT_NOTE_LEN * 2) || text; } catch { return text; }
+}
+// kind 'answer' (to a note) or 'change' (asked for at the 3D review); o = the order with its customer (ORDER_SELECT)
+// from = the name on the account that wrote it (kept with the note for the owner, blanked for the KTV)
+function clientNoteStmts(DB, o, kind, text, vi, to, now, from = "") {
+  const seen = mask(vi, custTerms({ ...o, more: [from] }));
+  return [DB.prepare("INSERT INTO order_notes (order_id, kind, vi, en, by, name, at, updated, done, side, reply_to) VALUES (?, ?, ?, ?, 'client', ?, ?, ?, 0, 'client', ?)").bind(o.id, kind, vi, text, clip(from, 80), now, now, to || 0),
+    ...(to ? [DB.prepare("UPDATE order_notes SET answered = ?, updated = ? WHERE id = ?").bind(now, now, to)] : []),
+    ...chatSys(DB, o.id, "", "Khách hàng", (kind === "change" ? "Khách yêu cầu sửa: " : "Khách trả lời note: ") + seen, now)];
+}
+async function clientReply(env, DB, o, nid, text, from, memo = {}) {
+  const t = clip(text, CLIENT_NOTE_LEN);
+  if (t.length < 2) throw bookErr("Please write your answer.");
+  const n = await DB.prepare("SELECT id, done, (SELECT COUNT(*) FROM order_notes r WHERE r.reply_to = n.id) AS c FROM order_notes n WHERE id = ? AND order_id = ? AND side = 'd8' AND kind = 'ask' AND ok = 1").bind(nid, o.id).first();
+  if (!n) throw bookErr("Note not found.", 404);
+  if (n.done) throw bookErr("This note is already resolved.", 409);
+  if (n.c >= REPLY_MAX) throw bookErr("This note already has several answers. Please message D.EIGHT on WhatsApp.", 409);
+  await DB.batch(clientNoteStmts(DB, o, "answer", t, await (memo.vi ||= toVi(env, t)), nid, Date.now(), from));
+}
+// the portal case behind an order: back to the KTV with one more revision used
+function jobAskChanges(job, now) {
+  job.revUsed = Math.min(REV_MAX, (job.revUsed || 0) + 1);
+  job.status = "in_design"; job.stage = job.designer ? "fix" : ""; job.revise = 1; job.qc = null;
+  job.thread.push({ by: "system", name: "", text: "status:in_design", at: now });
+  job.updated = now; job.lastBy = "client";
+}
+function jobApprove(job, now) {
+  job.status = "approved"; job.approvedAt = now; job.updated = now; job.lastBy = "client";
+  job.thread.push({ by: "system", name: "", text: "status:approved", at: now });
+}
+const notWaiting = () => bookErr("This design is not waiting for approval.", 409);
+// approve / ask for changes on the order page (orders entered by the team, or a portal case opened by another account of the lab)
+async function clientDecide(env, DB, o, what, text, from) {
+  const t = clip(text, CLIENT_NOTE_LEN), now = Date.now(), change = what === "changes";
+  if (change && t.length < 3) throw bookErr("Please describe what to change.");
+  const vi = change ? await toVi(env, t) : "";
+  if (o.job_id) {
+    let bad = false;
+    const job = await updateJob(env, o.job_id, (j) => { bad = j.status !== "review"; if (bad) return false; if (change) jobAskChanges(j, now); else jobApprove(j, now); });
+    if (!job || bad) throw notWaiting();
+    await syncJobOrder(env, job, change ? null : { by: "", name: "Khách hàng", text: "Khách đã duyệt thiết kế" });
+  } else {
+    const st = change ? "revise" : "approved";
+    const r = await DB.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND status = 'review'").bind(st, now, o.id).run();
+    if (!r.meta || !r.meta.changes) throw notWaiting();
+    await DB.batch([logSt(DB, o.id, st, now), ...(change ? [] : chatSys(DB, o.id, "", "Khách hàng", "Khách đã duyệt thiết kế", now))]);
+  }
+  if (change) await DB.batch(clientNoteStmts(DB, o, "change", t, vi, 0, now, from));
+}
+// The customer approved and the final files are out: the order is delivered, nobody has to press a button.
+async function autoDeliver(env, DB, o, actor, actorName, now) {
+  if (o.job_id) {
+    let done = false;
+    const job = await updateJob(env, o.job_id, (j) => { done = j.status === "approved"; if (!done) return false; jobDelivered(j, now); });
+    if (job && done) await syncJobOrder(env, job, { by: actor, name: actorName, text: "Đã giao file" });
+    return done;
+  }
+  const r = await DB.prepare("UPDATE orders SET status = 'delivered', delivered_at = ?, dday = ?, updated_at = ? WHERE id = ? AND status = 'approved'").bind(now, vnDay(now), now, o.id).run();
+  const done = !!(r.meta && r.meta.changes);
+  if (done) await DB.batch([logSt(DB, o.id, "delivered", now), ...chatSys(DB, o.id, actor, actorName, "Đã giao file", now + 2)]);
+  return done;
+}
+function jobDelivered(job, now) {
+  job.status = "delivered"; job.stage = "done"; delete job.revise;
+  job.thread.push({ by: "system", name: "", text: "status:delivered", at: now });
+  job.updated = now; job.lastBy = "admin";
+}
+
+/* ---- what a KTV or QC must not read (owner's rule 2026-12-22): the customer's name, clinic, doctor and contacts are taken out of
+   everything the customer typed or named: instructions, references, answers, file names. Staff who may see customers read it as is. */
+const TRADE = /^(?:dental|dentist|dentists|dentistry|clinic|clinics|lab|labs|labo|laboratory|studio|center|centre|office|group|smile|smiles|orthodontics|prosthodontics|nha|khoa|phòng|khám|viện|trung|tâm)$/iu;
+const PLAIN_WORDS = new Set(("dental dentist dentistry dentists clinic clinics laboratory labo studio office center centre group family smile smiles design designs digital implant implants " +
+  "crown crowns bridge bite upper lower shade molar tooth teeth arch scan scans model models guide zirconia ceramic ceramics emax titanium precision perfect white bright modern advanced care health " +
+  "oral surgery doctor khoa phòng khám bệnh viện trung tâm nụ cười răng thẩm mỹ quốc tế with from main street point north south east west central valley park city hills spring best first total " +
+  "complete premier elite quality contact natural creative front desk admin info team account support order orders case cases esthetic esthetics aesthetic aesthetics cosmetic professional general specialist orthodontics prosthodontics " +
+  "nguyễn nguyen trần tran phạm pham hoàng hoang huỳnh huynh phan đặng dang dương duong trương truong đinh dinh trịnh trinh").split(" "));
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const flat = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D");
+// The whole name in any writing (with or without accents, spaces, _ or -), and each word of it that is a name of its own.
+// A word of a business name is only taken where it is written with a capital ("Harbor", not "harbor").
+function custTerms(o) {
+  const out = [], seen = new Set();
+  const add = (words, x) => { const k = words.join(" ").toLowerCase() + "|" + (x.word || ""); if (!seen.has(k)) { seen.add(k); out.push({ re: new RegExp(words.map(reEsc).join("[\\s_.\\-]*"), "giu"), ...x }); } };
+  for (const src of [o.customer_name, o.clinic, o.doctor, o.customer_contact, o.sender_name, ...(o.more || [])]) {
+    const words = String(src || "").normalize("NFC").split(/[^\p{L}\p{N}]+/u).filter(Boolean), trade = words.some((w) => TRADE.test(w));
+    const own = words.filter((w) => !/^(?:dr|dds|dmd|bs|the|and|of|lab|labs|nha|inc|llc|ltd|co|pty)$/i.test(w));
+    for (const list of [own, own.map(flat)]) {
+      for (let n = list.length; n > 1; n--) if (list.slice(0, n).join("").length >= 6) add(list.slice(0, n), {}); // "Harbor Smiles Dental", "HarborSmiles"
+      for (const w of list) if (w.length >= 4 && !/^\d+$/.test(w) && !PLAIN_WORDS.has(w.toLowerCase())) add([w], { word: trade ? "cap" : "any" });
+    }
+  }
+  return out;
+}
+function mask(text, terms) {
+  let t = String(text == null ? "" : text).normalize("NFC");
+  if (!t) return t;
+  t = t.replace(/[^\s@<>()"']+@[^\s@<>()"']+\.[a-z]{2,}/gi, "[đã ẩn]").replace(/https?:\/\/\S+|\bwww\.\S+/gi, "[link đã ẩn]")
+    .replace(/\+\s?\d[\d\s().-]{7,}\d|(?<![\d.,])0\d{2,3}[\s.-]?\d{3}[\s.-]?\d{3,4}(?!\d)|(?<!\d)\(\d{3}\)\s?\d{3}[\s.-]?\d{4}(?!\d)|(?<!\d)\d{3}[.-]\d{3}[.-]\d{4}(?!\d)/g, "[số đã ẩn]");
+  // one word: "Jake", "jake_upper", "JakeUpper", "DrJake"; never a piece of a longer word
+  for (const { re, word } of terms) t = t.replace(re, (m, at, all) => {
+    if (word) {
+      const before = all.slice(Math.max(0, at - 3), at), cap = /^\p{Lu}/u.test(m);
+      if (word === "cap" && !cap) return m;
+      if (/^\p{Ll}/u.test(all.slice(at + m.length)) && !/\p{Lu}$/u.test(m)) return m;
+      if (/\p{L}$/u.test(before) && !(cap && /\p{Ll}$/u.test(before)) && !/(?:^|\P{L})dr$/iu.test(before)) return m;
+    }
+    return "[khách]";
+  });
+  return t;
+}
 function contactIn(text) {
   const t = String(text || "");
   if (/[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(t)) return "địa chỉ email";
@@ -2165,13 +2315,14 @@ function contactIn(text) {
 }
 // a file sent for an order that came from a portal case: the case shows it, so the case counts as updated by D.EIGHT
 // (the customer's list says "New update" and an open case page redraws with the file)
-async function touchJobForFiles(env, jobId, now) {
+async function touchJobForFiles(env, jobId, now, by = "admin") {
   if (!jobId) return;
-  try { await updateJob(env, jobId, (j) => { j.updated = Math.max(now, (j.updated || 0) + 1); j.lastBy = "admin"; }); }
+  try { await updateJob(env, jobId, (j) => { j.updated = Math.max(now, (j.updated || 0) + 1); j.lastBy = by; }); }
   catch (err) { console.error("touch case", jobId, err && err.message); }
 }
 // a stored file (parts in KV or R2, maybe gzip) as one download
 async function partsResponse(env, f, keyOf) {
+  if (f.st === "gone") return json({ error: "File này đã được dọn sau khi giao ca. / This file was removed after the case was delivered." }, 410);
   const store = partStore(env, f.st || "kv");
   const first = await store.stream(keyOf(0));
   if (!first) return json({ error: "File đã hết hạn lưu." }, 410);
@@ -2192,8 +2343,9 @@ async function partsResponse(env, f, keyOf) {
 /* ---- the customer's orders (portal): every Google account linked to the customer record sees the orders of that lab or
    clinic and downloads the files the team sent. An order that came from a portal case shows as that case to the account
    that sent it, and as an order to the other accounts of the customer. */
-// (ready = passed QC, not yet put to the doctor: still "in design" for the customer)
-const MY_ORDER_STATUS = { new: "received", design: "in_design", fix: "in_design", revise: "in_design", qc: "in_design", ready: "in_design", review: "review",
+// (ready = passed QC, not yet put to the doctor: still "quality check" for the customer)
+// (owner's request 2026-12-22: the customer follows every step, the quality check included; who checks and what they said stays internal)
+const MY_ORDER_STATUS = { new: "received", design: "in_design", fix: "in_design", revise: "in_design", qc: "quality", ready: "quality", review: "review",
   approved: "approved", delivered: "delivered", hold: "needs_info", cancelled: "cancelled" };
 const myOrderRow = (o) => ({ id: o.id, code: o.code, title: o.ref || o.patient || "", patient: o.patient, ref: o.ref, service: o.service,
   status: MY_ORDER_STATUS[o.status] || "received", received: o.received_at, delivered: o.delivered_at || 0,
@@ -2222,12 +2374,93 @@ function orderTimes(o, lines) {
   if (o.delivered_at) out.delivered = o.delivered_at;
   return out;
 }
+// one more step of an order (written only when it differs from the last one)
+const logSt = (DB, id, st, now) => DB.prepare("INSERT INTO order_log (order_id, at, st) SELECT ?1, ?2, ?3 WHERE COALESCE((SELECT st FROM order_log WHERE order_id = ?1 ORDER BY id DESC LIMIT 1), '') != ?3").bind(id, now, st);
+const LOG_SQL = "SELECT at, st FROM order_log WHERE order_id = ? ORDER BY id LIMIT 200";
+// The order's way as the customer reads it: every step with its time, a round of changes included. Orders from before the log
+// (2026-12-22) are filled in from the team chat's own lines.
+function custLog(o, log, lines) {
+  const out = [{ st: "received", at: o.received_at }], first = log.length ? log[0].at : Infinity, old = orderTimes(o, lines);
+  for (const k of ["in_design", "review", "approved", "delivered"]) if (old[k] && old[k] < first) out.push({ st: k, at: old[k] });
+  out.sort((a, b) => (a.st === "received" ? -1 : b.st === "received" ? 1 : a.at - b.at));
+  for (const l of log) {
+    const st = l.st === "revise" ? "changes" : MY_ORDER_STATUS[l.st];
+    if (!st || st === "received" || out[out.length - 1].st === st) continue;
+    out.push({ st, at: l.at });
+  }
+  const last = out[out.length - 1];
+  if (last.st === "delivered" && o.delivered_at) last.at = o.delivered_at; // the delivery day may have been typed in
+  return out;
+}
+const stepTimes = (log) => { const t = {}; for (const l of log) if (!(l.st === "in_design" && t.in_design)) t[l.st] = l.at; return t; };
 const STEP_SQL = `SELECT at, text FROM order_msgs WHERE order_id = ? AND kind = 'sys' AND (text LIKE 'Bắt đầu%' OR text LIKE 'Giao KTV%' OR text LIKE 'Gửi b%' OR text LIKE 'Bác sĩ đã%' OR text LIKE 'Trạng thái%') ORDER BY id LIMIT 200`;
+// What the customer can do on one of their orders: POST /<id>/approve, /changes {text}, /notes/<nid>/reply {text}, and add files
+// (/files/presign, PUT /files/<fid>/<n>, /files {files}) while the design is not approved yet. Nothing else can be written.
+async function myOrderWrite(request, env, email, sub, from) {
+  const m = sub.match(/^\/(\d+)\/(?:(approve|changes)|notes\/(\d+)\/reply|files(?:\/(presign)|\/([A-Za-z0-9]{10})\/(\d{1,2}))?)$/);
+  if (!m || !email || !env.DB) return json({ error: m ? "Order not found." : "Method not allowed." }, m ? 404 : 405);
+  const put = !!m[5];
+  if (request.method !== (put ? "PUT" : "POST")) return json({ error: "Method not allowed." }, 405);
+  const DB = await bookDb(env), id = +m[1], now = Date.now();
+  const o = await DB.prepare(ORDER_SELECT + " WHERE o.id = ? AND o.status != 'cancelled' AND (o.customer_id IN (SELECT customer_id FROM customer_logins WHERE email = ?) OR (o.login != '' AND o.login = ?))").bind(id, email, email).first();
+  if (!o) return json({ error: "Order not found." }, 404);
+  const body = async () => { try { return await request.json(); } catch { throw bookErr("Bad request."); } };
+  if (m[2]) { await clientDecide(env, DB, o, m[2], m[2] === "changes" ? (await body()).text : "", from); return json({ ok: true }); }
+  if (m[3]) { await clientReply(env, DB, o, +m[3], (await body()).text, from); await touchJobForFiles(env, o.job_id, now, "client"); return json({ ok: true }); }
+  if (["approved", "delivered"].includes(o.status)) return json({ error: "This case is closed for new files." }, 409);
+  if (put) return putOrderPart(request, env, DB, id, m[5], +m[6]);
+  if (m[4]) return presignOrder(env, DB, id, await body());
+  const files = await stagedFiles(env, id, (await body()).files, "client", now);
+  if (!files.length) return json({ error: "Upload failed. Please try again." }, 400);
+  await attachOrderFiles(DB, id, files, { by: "", name: "Khách hàng", text: "Khách gửi thêm " + files.length + " file", now });
+  await touchJobForFiles(env, o.job_id, now, "client");
+  return json({ ok: true, files: files.length });
+}
+// files of an order, the same steps for staff and customer: sign the parts, take a part, list what arrived, attach
+async function orderRoom(env, DB, id, more) {
+  const used = await DB.prepare("SELECT COALESCE(SUM(stored), 0) AS n FROM order_files WHERE order_id = ?").bind(id).first();
+  return used.n + more <= caseMax(env);
+}
+const fullErr = (env) => json({ error: "Đơn này đã dùng hết " + tooMuch(env) + " cho file. / This order has reached its " + tooMuch(env) + " file limit." }, 413);
+async function presignOrder(env, DB, id, b) {
+  const sizes = Array.isArray(b.sizes) ? b.sizes.map((x) => +x) : [];
+  if (!FID_RE.test(b.fid || "") || !sizes.length || sizes.length > maxParts(env) || sizes.some((x) => !(x > 0 && x <= CHUNK_MAX))) return json({ error: "Bad request." }, 400);
+  if (!(await orderRoom(env, DB, id, sizes.reduce((t, x) => t + x, 0)))) return fullErr(env);
+  const cfg = r2Direct(env);
+  return json(cfg ? { urls: await r2PresignParts(cfg, (n) => orderPartKey(id, b.fid, n), sizes), expires: PRESIGN_SECONDS } : { urls: null });
+}
+async function putOrderPart(request, env, DB, id, fid, n) {
+  const len = parseInt(request.headers.get("Content-Length") || "0", 10);
+  if (n >= maxParts(env)) return json({ error: "File quá lớn (tối đa " + (maxParts(env) * 20) + " MB)." }, 413);
+  if (!len) return json({ error: "File trống." }, 400);
+  if (len > CHUNK_MAX + 1024) return json({ error: "Phần file quá lớn." }, 413);
+  if (!(await orderRoom(env, DB, id, len))) return fullErr(env);
+  await partStore(env, activeStore(env)).put(orderPartKey(id, fid, n), await request.arrayBuffer());
+  return json({ ok: true });
+}
+async function stagedFiles(env, id, list, by, now) {
+  const st = activeStore(env), store = partStore(env, st), files = [];
+  for (const x of (Array.isArray(list) ? list : []).slice(0, 10)) {
+    if (!FID_RE.test(x.fid || "") || files.some((y) => y.fid === x.fid)) continue;
+    const parts = Math.max(1, Math.min(maxParts(env), parseInt(x.parts, 10) || 1));
+    if (!(await store.exists(orderPartKey(id, x.fid, parts - 1)))) continue;
+    files.push({ order_id: id, fid: x.fid, name: clip(x.name, 160) || "file", size: Math.max(0, Math.round(+x.size || 0)), stored: Math.max(0, Math.round(+x.stored || 0)), parts, gz: x.gz ? 1 : 0, st, by, at: now });
+  }
+  return files;
+}
+async function attachOrderFiles(DB, id, files, { by, name, text, now, final = false }) {
+  const msg = await DB.prepare("INSERT INTO order_msgs (order_id, at, by, name, kind, text) VALUES (?, ?, ?, ?, 'msg', ?) RETURNING id").bind(id, now, by, name, text).first();
+  await DB.batch([jsonInsert(DB, "order_files", ["order_id", "msg_id", "fid", "name", "size", "stored", "parts", "gz", "st", "by", "at", "final", "final_at", "final_by"],
+      files.map((f) => ({ ...f, msg_id: msg.id, final: final ? 1 : 0, final_at: final ? now : 0, final_by: final ? by : "" }))),
+    DB.prepare("UPDATE orders SET last_msg_at = ?, last_msg_by = ? WHERE id = ?").bind(now, by, id),
+    ...(by ? [DB.prepare("INSERT OR REPLACE INTO order_reads (email, order_id, at) VALUES (?, ?, ?)").bind(by, id, now)] : []),
+    ...(final ? chatSys(DB, id, by, name, "Đã gửi khách: " + files.map((f) => f.name).join(", "), now + 1) : [])]);
+}
 // pv: "view as customer" (staff preview of one customer record: every account of it at once, read only)
 async function myOrders(request, env, url, who, pv = null) {
   const email = pv ? "" : String(who.email || "").toLowerCase();
   const base = pv ? pv.base + "/orders" : "/api/my/orders", sub = url.pathname.slice(base.length);
-  if (request.method !== "GET") return json({ error: "Method not allowed." }, 405);
+  if (request.method !== "GET") return pv ? json({ error: "Method not allowed." }, 405) : myOrderWrite(request, env, email, sub, who.name);
   if (!sub || sub === "/costs") {
     if ((!email && !pv) || !env.DB) return json({ items: [] });
     const DB = await bookDb(env);
@@ -2264,16 +2497,23 @@ async function myOrders(request, env, url, who, pv = null) {
   if (!o) return nf();
   if (!m[2]) {
     if (o.status === "cancelled" && !o.job_id) return nf();
-    const [fl, nl, sl] = await DB.batch([DB.prepare(MY_ORDER_FILES).bind(id), DB.prepare(MY_NOTES).bind(id), DB.prepare(STEP_SQL).bind(id)]);
-    const files = fl.results || [], locked = filesLocked(o, !!o.pay_first);
+    const [fl, nl, sl, ll, ml] = await DB.batch([DB.prepare(MY_ORDER_FILES).bind(id), DB.prepare(MY_NOTES).bind(id), DB.prepare(STEP_SQL).bind(id), DB.prepare(LOG_SQL).bind(id),
+      DB.prepare("SELECT fid, name, size, at, st FROM order_files WHERE order_id = ? AND by = 'client' ORDER BY id").bind(id)]);
+    const files = fl.results || [], locked = filesLocked(o, !!o.pay_first), log = custLog(o, ll.results || [], sl.results || []);
+    // the 3D designs put to the customer, as on a portal case
+    let pids = []; try { pids = JSON.parse(o.previews || "[]"); } catch {}
+    const previews = [];
+    for (const pid of pids.filter((x) => ID_RE.test(x)).slice(-5)) { const pm = await env.CASES.get("meta:" + pid, "json"); if (pm && pm.e > Date.now()) previews.push({ id: pid, label: "", expires: pm.e, url: "/v/" + pid }); }
     const row = myOrderRow({ ...o, files: files.length, files_at: files.reduce((t, f) => Math.max(t, f.final_at), 0) });
     // case: the portal case this order came from, when this account sent it (its page has the files, chat and approval)
     return json({ order: { ...row, doctor: o.doctor, clinic: o.clinic, teeth: o.teeth, material: o.material, shade: o.shade, case: o.job_id && o.mine ? o.job_id : "",
       files: files.map((f) => ({ fid: f.fid, name: f.name, size: f.size, at: f.final_at, ...(f.th ? { th: 1 } : {}) })), locked,
-      updates: (nl.results || []).map(myNote), times: orderTimes(o, sl.results || []), cost: myCost(o) } });
+      updates: (nl.results || []).map(myNote), log, times: stepTimes(log), cost: myCost(o), previews,
+      mine: (ml.results || []).map((f) => ({ fid: f.fid, name: f.name, size: f.size, at: f.at, ...(f.st === "gone" ? { gone: 1 } : {}) })) } });
   }
-  const f = await DB.prepare("SELECT fid, name, parts, gz, st, thumb FROM order_files WHERE order_id = ? AND fid = ? AND final = 1").bind(id, m[2]).first();
+  const f = await DB.prepare("SELECT fid, name, parts, gz, st, thumb, final FROM order_files WHERE order_id = ? AND fid = ? AND (final = 1 OR by = 'client')").bind(id, m[2]).first();
   if (!f) return json({ error: "File not found." }, 404);
+  if (!f.final && !m[3]) return partsResponse(env, f, (n) => orderPartKey(id, f.fid, n)); // their own upload is never locked
   if (m[3]) { // the picture of a 3D file: shown even while the files are locked
     if (!f.thumb) return json({ error: "No preview picture." }, 404);
     return new Response(b64urlDecode(f.thumb), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=604800", ...PRIVATE_HEADERS } });
@@ -2326,7 +2566,12 @@ function orderOut(o, who) {
     last_msg_at: o.last_msg_at || 0, last_msg_by: o.last_msg_by || "", items_text: o.items_text || "",
   };
   if ("unread" in o) out.unread = !!o.unread;
-  if (!seesCust(who)) { out.customer_name = ""; out.clinic = ""; if (o.job_id) out.created_by = ""; } // (a portal order is created by the customer's email)
+  if (!seesCust(who)) {
+    const terms = custTerms(o);
+    for (const k of ["customer_name", "clinic", "doctor"]) out[k] = "";
+    for (const k of ["ref", "notes", "material", "shade"]) out[k] = mask(out[k], terms);
+    if (o.job_id) out.created_by = ""; // (a portal order is created by the customer's email)
+  }
   try { out.previews = JSON.parse(o.previews || "[]"); } catch { out.previews = []; }
   if (canMoney(who)) Object.assign(out, { currency: o.currency, subtotal: o.subtotal, adj_pct: o.adj_pct, adj_amount: o.adj_amount, total: o.total,
     charge: o.charge, paid: o.paid, due: rnd(Math.max(0, o.total - o.paid), o.currency), cust_cost: myCost(o), cust_cost_at: o.fee_at || 0 });
@@ -2335,7 +2580,8 @@ function orderOut(o, who) {
   return out;
 }
 const itemOut = (x, money) => ({ id: x.id, product: x.product, name: x.name, teeth: x.teeth, qty: x.qty, note: x.note, ...(money ? { price: x.price, amount: x.amount } : {}) });
-const ORDER_SELECT = `SELECT o.*, c.code AS customer_code, c.name AS customer_name,
+const SENDER_NAME = "CASE WHEN o.job_id = '' THEN '' ELSE (SELECT json_extract(j.meta, '$.on') FROM jobs j WHERE j.id = o.job_id) END AS sender_name"; // the account that sent a portal case
+const ORDER_SELECT = `SELECT o.*, c.code AS customer_code, c.name AS customer_name, c.contact AS customer_contact, ${SENDER_NAME},
   (SELECT group_concat(CASE WHEN i.qty = 1 THEN i.product WHEN i.qty = CAST(i.qty AS INTEGER) THEN (CAST(i.qty AS INTEGER) || '× ' || i.product) ELSE (i.qty || '× ' || i.product) END, ', ') FROM order_items i WHERE i.order_id = o.id) AS items_text
   FROM orders o JOIN customers c ON c.id = o.customer_id`;
 
@@ -2497,6 +2743,109 @@ async function customerForLogin(env, DB, email) {
   throw new Error("no free customer code");
 }
 
+/* ---- which KTV gets a case (owner's request 2026-12-22): as soon as the customer's files are in, the case goes to the KTV who
+   takes that service and has the least open work (then the one who has waited longest). Settings › routing narrows it per KTV;
+   nobody fitting, or only a link instead of files = it stays "Chưa giao KTV" for the owner. */
+async function techList(env) {
+  const roles = await loadRoles(env), admins = conf(env).admins;
+  return (await listStaffRecords(env)).filter((r) => {
+    if (r.active === false || !roles[r.role] || admins.includes(r.email)) return false;
+    const p = Array.isArray(r.perms) ? r.perms : roles[r.role].perms;
+    return p.includes("cases.design") && !p.includes("cases.qc") && !p.includes("staff.manage");
+  });
+}
+const OPEN_WORK = "SELECT designer, SUM(status IN ('new', 'design', 'qc', 'fix', 'revise')) AS n, MAX(created_at) AS last FROM orders WHERE designer IN (SELECT value FROM json_each(?)) GROUP BY designer";
+async function routeTechs(env) {
+  try {
+    const list = await techList(env), open = env.DB && list.length ? await rows((await bookDb(env)).prepare(OPEN_WORK).bind(JSON.stringify(list.map((r) => r.email)))) : [];
+    const out = list.map((r) => ({ email: r.email, name: r.name || "", open: (open.find((x) => x.designer === r.email) || {}).n || 0 }));
+    await fillNames(env, out);
+    return out.map(({ email, name, open: n }) => ({ email, name, open: n }));
+  } catch (err) { console.error("techs", err && err.message); return []; }
+}
+async function pickDesigner(env, DB, service) {
+  const map = (await loadSettings(env)).routing || {};
+  const list = (await techList(env)).map((r) => ({ email: r.email, ...(map[r.email] || {}) }))
+    .filter((r) => !r.off && (!(r.services || []).length || r.services.includes(service)));
+  if (!list.length) return "";
+  const work = await rows(DB.prepare(OPEN_WORK).bind(JSON.stringify(list.map((r) => r.email))));
+  for (const r of list) { const w = work.find((x) => x.designer === r.email) || {}; r.n = w.n || 0; r.last = w.last || 0; }
+  const free = list.filter((r) => !r.max || r.n < r.max).sort((a, b) => a.n - b.n || a.last - b.last || (a.email < b.email ? -1 : 1));
+  return free.length ? free[0].email : "";
+}
+// Changes the case (not saved here); returns the line for the team chat, or null when nothing was assigned.
+async function routeJob(env, job) {
+  if (!env.DB || !job.orderId || job.designer || !["received", "needs_info"].includes(job.status) || !(job.files || []).some((f) => f.kind === "input")) return null;
+  if (!(await loadSettings(env)).autoAssign) return null;
+  const d = await pickDesigner(env, await bookDb(env), job.service);
+  if (!d) return null;
+  const now = Date.now();
+  job.designer = d; job.stage = job.stage || "design";
+  if (job.status === "received") { job.status = "in_design"; job.thread.push({ by: "system", name: "", text: "status:in_design", at: now }); }
+  job.team = [...(job.team || []), { by: "auto", name: "Tự phân ca", text: "assign:" + d + "|" + (job.qcBy || "-"), at: now, kind: "assign" }].slice(-300);
+  return { by: "", name: "Tự phân ca", text: "Giao KTV: " + d };
+}
+
+/* ---- file storage (R2): what is used, and cleaning up after delivery */
+const CLEAN_MIN_DAYS = 14, CLEAN_ORDERS = 6;
+const maxParts = (env) => (env.FILES ? 45 : FILE_MAX_PARTS);           // 20 MB parts: 900 MB a file in R2, 300 MB in KV
+const caseMax = (env) => (env.FILES ? 1024 * 1024 * 1024 : JOB_FILES_MAX); // stored bytes per case or order
+const tooMuch = (env) => (env.FILES ? "1 GB" : "300 MB");
+async function storageInfo(env) {
+  if (!env.DB || !env.FILES) return null;
+  try {
+    const DB = await bookDb(env), days = (await loadSettings(env)).cleanDays;
+    const [a, b] = await DB.batch([DB.prepare("SELECT final AS fin, COUNT(*) AS n, SUM(stored) AS s FROM order_files WHERE st = 'r2' GROUP BY final"),
+      DB.prepare("SELECT json_extract(f.value, '$.kind') AS k, COUNT(*) AS n, SUM(json_extract(f.value, '$.stored')) AS s FROM jobs, json_each(jobs.doc, '$.files') f WHERE json_extract(f.value, '$.st') = 'r2' GROUP BY k")]);
+    const sum = { scans: 0, work: 0, final: 0, files: 0 };
+    for (const x of a.results || []) { sum[x.fin ? "final" : "work"] += x.s || 0; sum.files += x.n; }
+    for (const x of b.results || []) { sum[x.k === "output" ? "final" : x.k === "design" ? "work" : "scans"] += x.s || 0; sum.files += x.n; }
+    const old = days ? (await rows(DB.prepare(CLEAN_SQL).bind(...cleanArgs(Date.now(), days), 200))).length : 0;
+    return { ...sum, due: old };
+  } catch (err) { console.error("storage", err && err.message); return null; }
+}
+// Orders delivered longer ago than cleanDays with files to clean. A redo or a next stage still open, or delivered lately, keeps the
+// files of the whole family (same base code): the scans are needed again.
+const CLEAN_SQL = `SELECT o.id, o.job_id FROM orders o WHERE o.status = 'delivered' AND o.delivered_at > 0 AND o.delivered_at < ?
+  AND NOT EXISTS (SELECT 1 FROM orders x WHERE x.base = o.base AND x.id != o.id AND (x.status NOT IN ('delivered', 'cancelled') OR x.delivered_at >= ?))
+  AND (EXISTS (SELECT 1 FROM order_files f WHERE f.order_id = o.id AND f.final = 0 AND f.st = 'r2')
+    OR (o.job_id != '' AND EXISTS (SELECT 1 FROM jobs j, json_each(j.doc, '$.files') f WHERE j.id = o.job_id AND json_extract(f.value, '$.st') = 'r2' AND json_extract(f.value, '$.kind') != 'output')))
+  ORDER BY o.delivered_at LIMIT ?`;
+const cleanArgs = (now, days) => [now - days * DAY_MS, now - days * DAY_MS];
+async function cleanFiles(env, now) {
+  const out = { orders: 0, files: 0, bytes: 0, left: 0 }, days = (await loadSettings(env)).cleanDays;
+  if (!env.DB || !env.FILES || !(days >= CLEAN_MIN_DAYS)) return out;
+  const DB = await bookDb(env), list = await rows(DB.prepare(CLEAN_SQL).bind(...cleanArgs(now, days), CLEAN_ORDERS + 1));
+  for (const o of list.slice(0, CLEAN_ORDERS)) {
+    const keys = [], took = (f, keyOf) => { for (let n = 0; n < (f.parts || 1); n++) keys.push(keyOf(n)); out.files++; out.bytes += f.stored || 0; };
+    const fl = await rows(DB.prepare("SELECT fid, parts, stored FROM order_files WHERE order_id = ? AND final = 0 AND st = 'r2'").bind(o.id));
+    for (const f of fl) took(f, (n) => orderPartKey(o.id, f.fid, n));
+    // the records first (a file marked gone is never offered again), then the bytes
+    if (fl.length) await DB.prepare("UPDATE order_files SET st = 'gone', stored = 0 WHERE order_id = ? AND final = 0 AND st = 'r2'").bind(o.id).run();
+    if (o.job_id) {
+      let gone = [];
+      await updateJob(env, o.job_id, (j) => {
+        gone = (j.files || []).filter((f) => f.st === "r2" && f.kind !== "output").map((f) => ({ ...f }));
+        if (!gone.length) return false;
+        for (const f of j.files) if (f.st === "r2" && f.kind !== "output") { f.st = "gone"; f.stored = 0; }
+      });
+      for (const f of gone) took(f, (n) => partKey(o.job_id, f.fid, n));
+    }
+    if (keys.length) await env.FILES.delete(keys);
+    out.orders++;
+  }
+  out.left = Math.max(0, list.length - CLEAN_ORDERS);
+  return out;
+}
+// Pages has no timer: the first person who opens the dashboard on a day starts the cleaning, in small steps.
+async function dailyClean(env, DB, now) {
+  try {
+    if (!env.FILES || !(await loadSettings(env)).cleanDays) return;
+    const day = vnDay(now), r = await DB.prepare("INSERT INTO meta (k, v) VALUES ('clean_day', ?1) ON CONFLICT (k) DO UPDATE SET v = ?1 WHERE v != ?1").bind(day).run();
+    if (r.meta && r.meta.changes) await cleanFiles(env, now);
+  } catch (err) { console.error("clean", err && err.message); }
+}
+
 /* ---- portal cases become orders, and their workflow is copied into the order */
 function jobOrderStatus(job) {
   if (job.status === "cancelled") return "cancelled";
@@ -2504,6 +2853,7 @@ function jobOrderStatus(job) {
   if (job.status === "approved") return "approved";
   if (job.status === "review") return "review";
   if (job.status === "needs_info") return "hold";
+  if (job.revise && job.stage === "fix") return "revise"; // the customer asked for changes
   return { qc: "qc", fix: "fix", ready: "ready", design: "design" }[job.stage] || (job.designer ? "design" : "new");
 }
 // New portal case: create its order (before the case is first saved, so the case carries the order code).
@@ -2528,6 +2878,7 @@ async function orderForNewJob(env, job) {
       try {
         const r = await insertNextCode(DB, Object.keys(o), o, "RETURNING id, code").first();
         job.orderId = r.id; job.order = r.code; delete job.needsOrder;
+        await logSt(DB, r.id, "new", job.created).run();
         return;
       } catch (err) { if (!/UNIQUE/i.test(String(err && err.message))) throw err; }
     }
@@ -2544,7 +2895,7 @@ async function syncJobOrder(env, job, ev) {
     const del = st === "delivered" ? job.updated || now : 0;
     const q = [DB.prepare(`UPDATE orders SET status = ?, designer = ?, qc = ?, qc_fails = ?, delivered_at = CASE WHEN ? > 0 AND delivered_at = 0 THEN ? WHEN ? = 0 THEN 0 ELSE delivered_at END,
         dday = CASE WHEN ? > 0 AND dday = '' THEN ? WHEN ? = 0 THEN '' ELSE dday END, updated_at = ? WHERE id = ?`)
-      .bind(st, job.designer || "", job.qcBy || "", fails, del, del, del, del, del ? vnDay(del) : "", del, now, job.orderId)];
+      .bind(st, job.designer || "", job.qcBy || "", fails, del, del, del, del, del ? vnDay(del) : "", del, now, job.orderId), logSt(DB, job.orderId, st, now)];
     if (ev && ev.text) {
       q.push(DB.prepare("INSERT INTO order_msgs (order_id, at, by, name, kind, text) VALUES (?, ?, ?, ?, 'sys', ?)").bind(job.orderId, now, ev.by || "", clip(ev.name, 80), clip(ev.text, 2000)));
       q.push(DB.prepare("UPDATE orders SET last_msg_at = ?, last_msg_by = ? WHERE id = ?").bind(now, ev.by || "", job.orderId));
@@ -2566,9 +2917,13 @@ async function handleBook(request, env, url, who) {
     try { return json(await copyKvFiles(env)); }
     catch (err) { return json({ error: err.message || String(err) }, err.status || 500); }
   }
+  if (path === "/api/settings/clean" && method === "POST") { // delete the scans and working files that are past cleanDays, a few orders per call
+    if (!who.can("staff.manage")) return deny();
+    return json(await cleanFiles(env, Date.now()));
+  }
   if (path === "/api/settings") {
     if (method === "GET") return who.can("staff.manage") || who.can("billing.edit") ? json({ settings: await loadSettings(env), db: !!env.DB, turnstile: turnstileOn(env), spam: { minSec: CONTACT_MIN_MS / 1000, perIp: CONTACT_PER_IP, daily: MSG_DAILY_CAP }, host: url.hostname,
-      files: { store: activeStore(env), keepDays: FILE_KEEP_DAYS }, cases: await caseStoreInfo(env) }) : deny();
+      files: { store: activeStore(env), keepDays: FILE_KEEP_DAYS, maxMB: caseMax(env) / 1048576 }, cases: await caseStoreInfo(env), services: SERVICE_NAMES, techs: await routeTechs(env), storage: await storageInfo(env) }) : deny();
     if (method === "POST") {
       if (!who.can("staff.manage")) return deny();
       const b = await body(), cur = await loadSettings(env);
@@ -2583,6 +2938,20 @@ async function handleBook(request, env, url, who) {
         const n = Number(b.freeRevisions);
         if (!Number.isInteger(n) || n < 0 || n > REV_MAX) return json({ error: "Số lần sửa miễn phí phải từ 0 đến " + REV_MAX + "." }, 400);
         next.freeRevisions = n;
+      }
+      if (b.cleanDays !== undefined) {
+        const n = Number(b.cleanDays);
+        if (!Number.isInteger(n) || (n !== 0 && (n < CLEAN_MIN_DAYS || n > 3650))) return json({ error: "Số ngày giữ file phải từ " + CLEAN_MIN_DAYS + " trở lên, hoặc 0 để không tự dọn." }, 400);
+        next.cleanDays = n;
+      }
+      if (b.routing !== undefined) {
+        const r = {};
+        for (const [email, x] of Object.entries(b.routing && typeof b.routing === "object" ? b.routing : {}).slice(0, 100)) {
+          const e = String(email).trim().toLowerCase();
+          if (!EMAIL_RE.test(e) || !x) continue;
+          r[e] = { off: x.off === true, max: Math.max(0, Math.min(200, Math.round(Number(x.max) || 0))), services: (Array.isArray(x.services) ? x.services : []).filter((s) => SERVICE_NAMES.includes(s)) };
+        }
+        next.routing = r;
       }
       if (b.proofCases !== undefined) {
         const n = Number(b.proofCases);
@@ -2870,7 +3239,7 @@ async function handleBook(request, env, url, who) {
     const day = validDay(P.get("day")) ? P.get("day") : vnDay(now);
     return json({ code: codeOf(day, await nextSeq(DB, day)), day });
   }
-  if (path === "/api/orders/dash" && method === "GET") return orderDash(DB, who, now);
+  if (path === "/api/orders/dash" && method === "GET") { await dailyClean(env, DB, now); return orderDash(DB, who, now); }
   // while an order is typed in: is it already in the book? (only what is needed to recognise it, never money)
   if (path === "/api/orders/dupes" && method === "GET") {
     if (!who.can("orders.edit")) return deny();
@@ -2889,6 +3258,11 @@ async function handleBook(request, env, url, who) {
     if (who.can("cases.assign") && !techOnly(who)) add("free", "đơn chưa giao KTV", "#orders?designer=none&status=open", `SELECT COUNT(*) AS n FROM orders WHERE designer = '' AND ${OPEN}`);
     if ((who.can("cases.deliver") || who.can("cases.status")) && !techOnly(who)) add("ready","đơn đã qua QC / bác sĩ đã duyệt, chờ giao", "#orders?status=ready,approved", "SELECT COUNT(*) AS n FROM orders WHERE status IN ('ready', 'approved')");
     const sc = orderScope(who);
+    // the notes: answers of the customer for the KTV (and whoever runs the cases), notes waiting to be released, cases with only a link
+    if (who.can("cases.design") && me) add("approved", "đơn khách đã duyệt, cần gửi file hoàn chỉnh", "#orders?designer=me&status=approved", "SELECT COUNT(*) AS n FROM orders WHERE designer = ? AND status = 'approved'", me);
+    if (who.can("cases.design") || freeNote(who)) add("answered", "đơn khách đã trả lời note", "#orders?flag=answered", `SELECT COUNT(*) AS n FROM orders o WHERE ${sc.sql} AND ${FLAG_SQL.answered}`, ...sc.args);
+    if (freeNote(who)) add("pending", "đơn có note chờ duyệt", "#orders?flag=pending", `SELECT COUNT(*) AS n FROM orders o WHERE ${sc.sql} AND ${FLAG_SQL.pending}`, ...sc.args);
+    if (who.can("cases.assign") && seesCust(who)) add("links", "ca chỉ có link, cần đưa file vào để giao KTV", "#orders?flag=links", `SELECT COUNT(*) AS n FROM orders o WHERE ${FLAG_SQL.links}`);
     add("late", "đơn quá hạn", "#orders?status=open&sort=due", `SELECT COUNT(*) AS n FROM orders o WHERE ${sc.sql} AND o.due_at > 0 AND o.due_at < ? AND o.${OPEN}`, ...sc.args, now);
     if (who.can("cases.notes") && me) add("chat", "đơn có tin nhắn nội bộ mới", "#orders?status=open", `SELECT COUNT(*) AS n FROM orders o LEFT JOIN order_reads r ON r.order_id = o.id AND r.email = ?
       WHERE ${sc.sql} AND o.last_msg_at > COALESCE(r.at, 0) AND o.last_msg_by != ? AND o.last_msg_at > ?`, me, ...sc.args, me, now - 60 * DAY_MS);
@@ -2915,16 +3289,7 @@ async function handleBook(request, env, url, who) {
     const o = await DB.prepare("SELECT id, designer, qc, status FROM orders WHERE id = ?").bind(id).first();
     if (!o || !seesOrder(who, o)) return json({ error: "Không tìm thấy đơn hàng." }, 404);
     if (!who.can("cases.notes")) return deny();
-    let b; try { b = await request.json(); } catch { return json({ error: "Bad request." }, 400); }
-    const sizes = Array.isArray(b.sizes) ? b.sizes.map((x) => +x) : [];
-    if (!FID_RE.test(b.fid || "") || !sizes.length || sizes.length > FILE_MAX_PARTS || sizes.some((x) => !(x > 0 && x <= CHUNK_MAX))) return json({ error: "Bad request." }, 400);
-    const used = await DB.prepare("SELECT COALESCE(SUM(stored), 0) AS n FROM order_files WHERE order_id = ?").bind(id).first();
-    if (used.n + sizes.reduce((t, x) => t + x, 0) > JOB_FILES_MAX) return json({ error: "Đơn này đã dùng hết 300 MB cho file trong chat." }, 413);
-    const cfg = r2Direct(env);
-    if (!cfg) return json({ urls: null });
-    const urls = [];
-    for (let n = 0; n < sizes.length; n++) urls.push(await r2PresignPart(cfg, orderPartKey(id, b.fid, n), sizes[n]));
-    return json({ urls, expires: PRESIGN_SECONDS });
+    return presignOrder(env, DB, id, await body());
   }
   // picture of a 3D file in the team chat: the browser that has the model draws it (JPEG, at most THUMB_MAX) and sends it
   // once; everyone in the chat then sees it without downloading the file. The first picture stays (never replaced).
@@ -2952,17 +3317,22 @@ async function handleBook(request, env, url, who) {
   }
   // notes for the customer: GET list; POST {vi, en, kind} adds; POST /<nid> {vi, en, kind} edits or {done} marks; DELETE /<nid>;
   // POST /translate {text} → {en} (nothing is saved). The KTV of the order, whoever delivers, or whoever may message customers.
+  // The customer's own answers and change requests are in the same list (side "client"): read by the team, changed by nobody.
+  // With Settings › noteReview on, a KTV's note (ok 0) reaches the customer only after POST /<nid> {release: true}.
   if ((m = path.match(/^\/api\/orders\/(\d+)\/notes(?:\/(\d+|translate))?$/))) {
     const id = +m[1];
-    const o = await DB.prepare("SELECT id, customer_id, designer, qc, status, job_id FROM orders WHERE id = ?").bind(id).first();
+    const o = await DB.prepare(ORDER_SELECT + " WHERE o.id = ?").bind(id).first();
     if (!o || !seesOrder(who, o)) return json({ error: "Không tìm thấy đơn hàng." }, 404);
     const mayWrite = canNote(who, o);
     if (!who.can("cases.notes") && !mayWrite) return deny();
-    const mine = (n) => freeNote(who) || (!!who.email && n.by === who.email);
+    const mine = (n) => n.side !== "client" && (freeNote(who) || (!!who.email && n.by === who.email));
+    const review = !freeNote(who) && (await loadSettings(env)).noteReview === true;
     const list = async () => {
       const [nl, ac] = await DB.batch([DB.prepare("SELECT * FROM order_notes WHERE order_id = ? ORDER BY id DESC").bind(id),
         DB.prepare("SELECT COUNT(*) AS n FROM customer_logins WHERE customer_id = ?").bind(o.customer_id)]);
-      return json({ notes: (nl.results || []).map((n) => ({ ...n, done: !!n.done, edit: mayWrite && mine(n) })), canWrite: mayWrite, accounts: ((ac.results || [])[0] || {}).n || 0 });
+      const terms = seesCust(who) ? null : custTerms({ ...o, more: (nl.results || []).filter((n) => n.side === "client").map((n) => n.name) });
+      return json({ notes: (nl.results || []).map((n) => ({ ...n, done: !!n.done, ok: !!n.ok, edit: mayWrite && mine(n), ...(n.side === "client" && terms ? { vi: mask(n.vi, terms), en: mask(n.en, terms), name: "" } : {}) })),
+        canWrite: mayWrite, canRelease: freeNote(who), review, accounts: ((ac.results || [])[0] || {}).n || 0 });
     };
     if (method === "GET" && !m[2]) return list();
     if (!mayWrite) return json({ error: "Chỉ KTV của đơn hoặc người phụ trách khách mới viết note cho khách." }, 403);
@@ -2978,36 +3348,45 @@ async function handleBook(request, env, url, who) {
       if (en.length < 2) throw bookErr("Cần có bản tiếng Anh cho khách đọc.");
       const hit = freeNote(who) ? "" : contactIn(vi) || contactIn(en);
       if (hit) throw bookErr("Note cho khách không được có " + hit + ". Mọi liên hệ với khách đi qua D.EIGHT.");
+      // the KTV's own name would tell the customer who designs their cases
+      const own = freeNote(who) ? "" : String(who.name || "").trim();
+      if (/\S\s+\S/.test(own) && [vi, en].some((t) => fold(t).includes(fold(own)))) throw bookErr("Note cho khách không ghi tên KTV. Khách chỉ thấy D.EIGHT.");
       return { vi, en, kind: b.kind === "ask" ? "ask" : "info" };
     };
     if (method === "POST" && !m[2]) {
       const n = checked(await body());
-      const cnt = await DB.prepare("SELECT COUNT(*) AS n FROM order_notes WHERE order_id = ?").bind(id).first();
+      const cnt = await DB.prepare("SELECT COUNT(*) AS n FROM order_notes WHERE order_id = ? AND side = 'd8'").bind(id).first();
       if (cnt.n >= NOTES_MAX) return json({ error: "Đơn này đã có " + NOTES_MAX + " note. Xóa bớt note cũ trước." }, 409);
-      await DB.batch([DB.prepare("INSERT INTO order_notes (order_id, kind, vi, en, by, name, at, updated, done) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)").bind(id, n.kind, n.vi, n.en, actor, actorName, now, now),
-        ...chatSys(DB, id, actor, actorName, (n.kind === "ask" ? "Note cho khách (cần trao đổi): " : "Note cho khách: ") + n.vi, now)]);
-      await touchJobForFiles(env, o.job_id, now);
+      await DB.batch([DB.prepare("INSERT INTO order_notes (order_id, kind, vi, en, by, name, at, updated, done, ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)").bind(id, n.kind, n.vi, n.en, actor, actorName, now, now, review ? 0 : 1),
+        ...chatSys(DB, id, actor, actorName, (review ? "Note chờ duyệt: " : n.kind === "ask" ? "Note cho khách (cần trao đổi): " : "Note cho khách: ") + n.vi, now)]);
+      if (!review) await touchJobForFiles(env, o.job_id, now);
       return list();
     }
     const n = m[2] ? await DB.prepare("SELECT * FROM order_notes WHERE id = ? AND order_id = ?").bind(+m[2], id).first() : null;
     if (!n) return json({ error: "Không tìm thấy note này." }, 404);
-    if (!mine(n)) return json({ error: "Bạn chỉ sửa được note do mình viết." }, 403);
+    if (!mine(n)) return json({ error: n.side === "client" ? "Đây là lời của khách, không sửa được." : "Bạn chỉ sửa được note do mình viết." }, 403);
     if (method === "POST") {
       const b = await body();
-      if (typeof b.done === "boolean" && b.vi === undefined) {
+      if (b.release === true) {
+        if (!freeNote(who)) return json({ error: "Chỉ người phụ trách khách mới duyệt note." }, 403);
+        if (n.ok) return list();
+        await DB.batch([DB.prepare("UPDATE order_notes SET ok = 1, at = ?, updated = ? WHERE id = ?").bind(now, now, n.id),
+          ...chatSys(DB, id, actor, actorName, "Đã duyệt note, gửi khách: " + n.vi, now)]);
+      } else if (typeof b.done === "boolean" && b.vi === undefined) {
         if (!!n.done === b.done) return list();
         await DB.batch([DB.prepare("UPDATE order_notes SET done = ?, updated = ? WHERE id = ?").bind(b.done ? 1 : 0, now, n.id),
           ...chatSys(DB, id, actor, actorName, (b.done ? "Đã xử lý xong note cho khách: " : "Mở lại note cho khách: ") + n.vi, now)]);
       } else {
         const x = checked(b);
-        await DB.batch([DB.prepare("UPDATE order_notes SET vi = ?, en = ?, kind = ?, updated = ? WHERE id = ?").bind(x.vi, x.en, x.kind, now, n.id),
+        // a question that is asked again waits for the customer again; with noteReview on, a changed note waits for the owner again
+        await DB.batch([DB.prepare("UPDATE order_notes SET vi = ?, en = ?, kind = ?, updated = ?, answered = 0, ok = ? WHERE id = ?").bind(x.vi, x.en, x.kind, now, review ? 0 : n.ok, n.id),
           ...chatSys(DB, id, actor, actorName, "Sửa note cho khách: " + x.vi, now)]);
       }
       await touchJobForFiles(env, o.job_id, now);
       return list();
     }
     if (method === "DELETE") {
-      await DB.batch([DB.prepare("DELETE FROM order_notes WHERE id = ?").bind(n.id), ...chatSys(DB, id, actor, actorName, "Xóa note cho khách: " + n.vi, now)]);
+      await DB.batch([DB.prepare("DELETE FROM order_notes WHERE id = ? OR reply_to = ?").bind(n.id, n.id), ...chatSys(DB, id, actor, actorName, "Xóa note cho khách: " + n.vi, now)]);
       await touchJobForFiles(env, o.job_id, now);
       return list();
     }
@@ -3019,14 +3398,15 @@ async function handleBook(request, env, url, who) {
     const o = await DB.prepare("SELECT id, designer, qc, status, job_id FROM orders WHERE id = ?").bind(id).first();
     if (!o || !seesOrder(who, o)) return json({ error: "Không tìm thấy đơn hàng." }, 404);
     if (!who.can("cases.notes") || !canSendFiles(who, o)) return json({ error: "Chỉ KTV của đơn hoặc người có quyền giao file mới gửi file cho khách." }, 403);
-    const f = await DB.prepare("SELECT fid, name, final FROM order_files WHERE order_id = ? AND fid = ?").bind(id, m[2]).first();
-    if (!f) return json({ error: "Không tìm thấy file." }, 404);
+    const f = await DB.prepare("SELECT fid, name, final, st FROM order_files WHERE order_id = ? AND fid = ?").bind(id, m[2]).first();
+    if (!f || f.st === "gone") return json({ error: f ? "File này đã được dọn sau khi giao ca." : "Không tìm thấy file." }, f ? 410 : 404);
     const on = (await body()).on !== false;
     if (!!f.final === on) return json({ ok: true, final: on, changed: false });
     await DB.batch([DB.prepare("UPDATE order_files SET final = ?, final_at = ?, final_by = ? WHERE order_id = ? AND fid = ?").bind(on ? 1 : 0, on ? now : 0, on ? actor : "", id, f.fid),
       ...chatSys(DB, id, actor, actorName, (on ? "Đã gửi khách: " : "Đã thu hồi khỏi cổng khách: ") + f.name, now)]);
+    const delivered = on && (await autoDeliver(env, DB, o, actor, actorName, now));
     await touchJobForFiles(env, o.job_id, now);
-    return json({ ok: true, final: on, changed: true });
+    return json({ ok: true, final: on, changed: true, ...(delivered ? { delivered } : {}) });
   }
   // files in the team chat: PUT parts /files/<fid>/<n>, then POST /files {files, text, final}; GET /files/<fid> downloads.
   // final: true = sent to the customer as well (the KTV of the order, or whoever may deliver)
@@ -3035,45 +3415,23 @@ async function handleBook(request, env, url, who) {
     const o = await DB.prepare("SELECT id, designer, qc, status, job_id FROM orders WHERE id = ?").bind(id).first();
     if (!o || !seesOrder(who, o)) return json({ error: "Không tìm thấy đơn hàng." }, 404);
     if (!who.can("cases.notes")) return deny();
-    const pkey = (fid, n) => orderPartKey(id, fid, n);
-    if (m[2] && m[3] && method === "PUT") {
-      const n = +m[3], len = parseInt(request.headers.get("Content-Length") || "0", 10);
-      if (n >= FILE_MAX_PARTS) return json({ error: "File quá lớn (tối đa 300 MB)." }, 413);
-      if (!len) return json({ error: "File trống." }, 400);
-      if (len > CHUNK_MAX + 1024) return json({ error: "Phần file quá lớn." }, 413);
-      const used = await DB.prepare("SELECT COALESCE(SUM(stored), 0) AS n FROM order_files WHERE order_id = ?").bind(id).first();
-      if (used.n + len > JOB_FILES_MAX) return json({ error: "Đơn này đã dùng hết 300 MB cho file trong chat." }, 413);
-      await partStore(env, activeStore(env)).put(pkey(m[2], n), await request.arrayBuffer());
-      return json({ ok: true });
-    }
+    if (m[2] && m[3] && method === "PUT") return putOrderPart(request, env, DB, id, m[2], +m[3]);
     if (!m[2] && method === "POST") {
       const b = await body();
       const final = b.final === true;
       if (final && !canSendFiles(who, o)) return json({ error: "Chỉ KTV của đơn hoặc người có quyền giao file mới gửi file cho khách." }, 403);
-      const st = activeStore(env), store = partStore(env, st);
-      const files = [];
-      for (const x of (Array.isArray(b.files) ? b.files : []).slice(0, 10)) {
-        if (!FID_RE.test(x.fid || "") || files.some((y) => y.fid === x.fid)) continue;
-        const parts = Math.max(1, Math.min(FILE_MAX_PARTS, parseInt(x.parts, 10) || 1));
-        if (!(await store.exists(pkey(x.fid, parts - 1)))) continue;
-        files.push({ order_id: id, fid: x.fid, name: clip(x.name, 160) || "file", size: Math.max(0, Math.round(+x.size || 0)), stored: Math.max(0, Math.round(+x.stored || 0)),
-          parts, gz: x.gz ? 1 : 0, st, by: actor, at: now });
-      }
+      const files = await stagedFiles(env, id, b.files, actor, now);
       if (!files.length) return json({ error: "Không nhận được file. Thử gửi lại." }, 400);
-      const text = clip(b.text, 4000);
-      const msg = await DB.prepare("INSERT INTO order_msgs (order_id, at, by, name, kind, text) VALUES (?, ?, ?, ?, 'msg', ?) RETURNING id").bind(id, now, actor, actorName, text).first();
-      await DB.batch([jsonInsert(DB, "order_files", ["order_id", "msg_id", "fid", "name", "size", "stored", "parts", "gz", "st", "by", "at", "final", "final_at", "final_by"],
-          files.map((f) => ({ ...f, msg_id: msg.id, final: final ? 1 : 0, final_at: final ? now : 0, final_by: final ? actor : "" }))),
-        DB.prepare("UPDATE orders SET last_msg_at = ?, last_msg_by = ? WHERE id = ?").bind(now, actor, id),
-        DB.prepare("INSERT OR REPLACE INTO order_reads (email, order_id, at) VALUES (?, ?, ?)").bind(actor, id, now),
-        ...(final ? chatSys(DB, id, actor, actorName, "Đã gửi khách: " + files.map((f) => f.name).join(", "), now + 1) : [])]);
-      if (final) await touchJobForFiles(env, o.job_id, now);
-      return json({ ok: true, files: files.length, fids: files.map((f) => f.fid) });
+      await attachOrderFiles(DB, id, files, { by: actor, name: actorName, text: clip(b.text, 4000), now, final });
+      let delivered = false;
+      if (final) { delivered = await autoDeliver(env, DB, o, actor, actorName, now); await touchJobForFiles(env, o.job_id, now); }
+      return json({ ok: true, files: files.length, fids: files.map((f) => f.fid), ...(delivered ? { delivered } : {}) });
     }
     if (m[2] && !m[3] && method === "GET") {
-      const f = await DB.prepare("SELECT fid, name, parts, gz, st FROM order_files WHERE order_id = ? AND fid = ?").bind(id, m[2]).first();
+      const f = await DB.prepare("SELECT fid, name, parts, gz, st, by FROM order_files WHERE order_id = ? AND fid = ?").bind(id, m[2]).first();
       if (!f) return json({ error: "Không tìm thấy file." }, 404);
-      return partsResponse(env, f, (n) => pkey(f.fid, n));
+      if (f.by === "client" && !seesCust(who)) f.name = mask(f.name, custTerms(await DB.prepare(ORDER_SELECT + " WHERE o.id = ?").bind(id).first()));
+      return partsResponse(env, f, (n) => orderPartKey(id, f.fid, n));
     }
     return json({ error: "Method not allowed." }, 405);
   }
@@ -3115,7 +3473,7 @@ async function handleBook(request, env, url, who) {
       const kids = await DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE parent_id = ?").bind(id).first();
       if (kids.n) return json({ error: "Đơn đã có đơn làm lại / làm tiếp. Xóa các đơn đó trước." }, 409);
       await DB.batch([DB.prepare("DELETE FROM order_items WHERE order_id = ?").bind(id), DB.prepare("DELETE FROM order_msgs WHERE order_id = ?").bind(id),
-        DB.prepare("DELETE FROM order_files WHERE order_id = ?").bind(id), DB.prepare("DELETE FROM order_notes WHERE order_id = ?").bind(id),
+        DB.prepare("DELETE FROM order_files WHERE order_id = ?").bind(id), DB.prepare("DELETE FROM order_notes WHERE order_id = ?").bind(id), DB.prepare("DELETE FROM order_log WHERE order_id = ?").bind(id),
         DB.prepare("DELETE FROM order_reads WHERE order_id = ?").bind(id), DB.prepare("UPDATE payments SET order_id = NULL WHERE order_id = ?").bind(id),
         DB.prepare("DELETE FROM orders WHERE id = ?").bind(id)]);
       await reallocate(DB, [o.customer_id]);
@@ -3157,7 +3515,7 @@ async function handleBook(request, env, url, who) {
       list = list.filter((x) => x !== b.linkId);
       if (!b.remove) list.push(b.linkId);
       const q = [DB.prepare("UPDATE orders SET previews = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(list.slice(-20)), now, id)];
-      if (!b.remove && !o.job_id && ["new", "design", "ready", "revise"].includes(o.status)) q.push(DB.prepare("UPDATE orders SET status = 'review' WHERE id = ?").bind(id));
+      if (!b.remove && !o.job_id && ["new", "design", "ready", "revise"].includes(o.status)) q.push(DB.prepare("UPDATE orders SET status = 'review' WHERE id = ?").bind(id), logSt(DB, id, "review", now));
       if (!b.remove) q.push(...chatSys(DB, id, actor, actorName, "Gửi bản xem 3D cho bác sĩ", now));
       await DB.batch(q);
       return json({ order: orderOut(await DB.prepare(ORDER_SELECT + " WHERE o.id = ?").bind(id).first(), who) });
@@ -3176,10 +3534,11 @@ async function handleBook(request, env, url, who) {
       if (method === "GET") {
         const after = parseInt(P.get("after") || "0", 10) || 0;
         const [ml, fl, sent] = await DB.batch([DB.prepare(`SELECT id, at, by, name, kind, text, img != '' AS img FROM order_msgs WHERE order_id = ? AND id > ? ORDER BY id DESC LIMIT 300`).bind(id, after),
-          DB.prepare("SELECT msg_id, fid, name, size, thumb != '' AS th, final FROM order_files WHERE order_id = ? AND msg_id > ? ORDER BY id").bind(id, after),
+          DB.prepare("SELECT msg_id, fid, name, size, thumb != '' AS th, final, by, st FROM order_files WHERE order_id = ? AND msg_id > ? ORDER BY id").bind(id, after),
           DB.prepare("SELECT fid FROM order_files WHERE order_id = ? AND final = 1").bind(id)]);
-        const list = ml.results || [], byMsg = new Map();
-        for (const f of fl.results || []) { if (!byMsg.has(f.msg_id)) byMsg.set(f.msg_id, []); byMsg.get(f.msg_id).push({ fid: f.fid, name: f.name, size: f.size, ...(f.th ? { th: 1 } : {}), ...(f.final ? { final: 1 } : {}) }); }
+        const list = ml.results || [], byMsg = new Map(), terms = seesCust(who) ? null : custTerms(o);
+        const nameOf = (f) => (terms && f.by === "client" ? mask(f.name, terms) : f.name); // a file the customer added: no name of theirs for the KTV
+        for (const f of fl.results || []) { if (!byMsg.has(f.msg_id)) byMsg.set(f.msg_id, []); byMsg.get(f.msg_id).push({ fid: f.fid, name: nameOf(f), size: f.size, ...(f.th ? { th: 1 } : {}), ...(f.final ? { final: 1 } : {}), ...(f.by === "client" ? { cust: 1 } : {}), ...(f.st === "gone" ? { gone: 1 } : {}) }); }
         for (const x of list) if (byMsg.has(x.id)) x.files = byMsg.get(x.id);
         if (P.get("read") !== "0" && who.email) await DB.prepare("INSERT OR REPLACE INTO order_reads (email, order_id, at) VALUES (?, ?, ?)").bind(who.email, id, now).run();
         // finals: every file of the order sent to the customer, so a file sent from another screen shows as sent here too
@@ -3611,7 +3970,7 @@ async function createOrder(env, DB, b, who, now) {
       const ins = await (codes ? jsonInsert(DB, "orders", ORDER_COLS, [o], "RETURNING id") : insertNextCode(DB, ORDER_COLS, o, "RETURNING id")).first();
       const q = [];
       if (items.length) q.push(jsonInsert(DB, "order_items", ITEM_COLS, items.map((x) => ({ ...x, order_id: ins.id }))));
-      q.push(DB.prepare(TECH_COST_SQL + "id = ?").bind(ins.id));
+      q.push(DB.prepare(TECH_COST_SQL + "id = ?").bind(ins.id), logSt(DB, ins.id, status, now));
       q.push(...chatSys(DB, ins.id, who.email || "D.EIGHT", clip(who.name, 80) || "D.EIGHT", kind === "redo" ? "Tạo đơn làm lại từ " + parent.code : kind === "continue" ? "Tạo đơn làm tiếp từ " + parent.code : "Tạo đơn", now));
       if (b.chat) q.push(DB.prepare("INSERT INTO order_msgs (order_id, at, by, name, kind, text) VALUES (?, ?, ?, ?, 'msg', ?)").bind(ins.id, now + 1, who.email || "D.EIGHT", clip(who.name, 80) || "D.EIGHT", clip(b.chat, 4000)));
       await DB.batch(q);
@@ -3697,6 +4056,7 @@ async function updateOrder(env, DB, o, b, who, now) {
     if (items.length) q.push(jsonInsert(DB, "order_items", ITEM_COLS, items.map((x) => ({ ...x, order_id: o.id }))));
   }
   q.push(DB.prepare(TECH_COST_SQL + "id = ?").bind(o.id));
+  if (set.status) q.push(logSt(DB, o.id, set.status, now));
   for (const t2 of msgs) q.push(...chatSys(DB, o.id, who.email || "D.EIGHT", clip(who.name, 80) || "D.EIGHT", t2, now));
   await DB.batch(q);
   await reallocate(DB, [merged.customer_id, o.customer_id]);
@@ -3716,12 +4076,18 @@ async function orderAction(env, DB, o, b, who, now) {
     else if (o.status === "delivered") { set.delivered_at = 0; set.dday = ""; }
     const keys = Object.keys(set);
     await DB.batch([DB.prepare(`UPDATE orders SET ${keys.map((k) => k + " = ?").join(", ")} WHERE id = ?`).bind(...keys.map((k) => set[k]), o.id),
-      ...chatSys(DB, o.id, me || "D.EIGHT", clip(who.name, 80) || "D.EIGHT", text + (note ? ": " + note : ""), now)]);
+      logSt(DB, o.id, status, now), ...chatSys(DB, o.id, me || "D.EIGHT", clip(who.name, 80) || "D.EIGHT", text + (note ? ": " + note : ""), now)]);
     if (status === "cancelled" || o.status === "cancelled") await reallocate(DB, [o.customer_id]);
     return json({ order: orderOut(await DB.prepare(ORDER_SELECT + " WHERE o.id = ?").bind(o.id).first(), who) });
   };
   const nope = () => json({ error: "Bạn không có quyền làm việc này." }, 403);
   switch (b.action) {
+    case "route": { // the KTV with the least open work who takes this service, as for the customers' own cases
+      if (!(who.viaKey || who.can("cases.assign"))) return nope();
+      const d = await pickDesigner(env, DB, o.service);
+      if (!d) return json({ error: "Chưa có KTV nào nhận được đơn này. Xem lại Cài đặt › Phân ca tự động." }, 409);
+      return go(o.status === "new" ? "design" : o.status, "Giao KTV: " + d, { designer: d });
+    }
     case "start": if (!(who.can("cases.design") && (o.designer === me || any))) return nope(); return go("design", "Bắt đầu thiết kế");
     case "submit": if (!(who.can("cases.design") && (o.designer === me || any))) return nope();
       if (!["new", "design", "fix", "revise"].includes(o.status)) return json({ error: "Đơn không ở bước thiết kế." }, 409);
@@ -3735,7 +4101,12 @@ async function orderAction(env, DB, o, b, who, now) {
     case "review": if (!who.can("cases.deliver")) return nope(); return go("review", "Gửi bác sĩ duyệt");
     case "revise": if (!(who.can("cases.status") || who.can("cases.deliver"))) return nope(); return go("revise", "Bác sĩ yêu cầu chỉnh sửa");
     case "approve": if (!(who.can("cases.status") || who.can("cases.deliver"))) return nope(); return go("approved", "Bác sĩ đã duyệt");
-    case "deliver": if (!who.can("cases.deliver")) return nope(); return go("delivered", "Đã giao file");
+    case "deliver": // the KTV of the order too, once a final file is out (owner's request 2026-12-22: the KTV hands the files over)
+      if (!who.can("cases.deliver")) {
+        if (!canSendFiles(who, o)) return nope();
+        if (!(await DB.prepare("SELECT 1 AS x FROM order_files WHERE order_id = ? AND final = 1 LIMIT 1").bind(o.id).first())) return json({ error: "Gửi file hoàn chỉnh cho khách trước rồi mới bấm bàn giao." }, 409);
+      }
+      return go("delivered", "Đã giao file");
     case "hold": if (!who.can("cases.status")) return nope(); return go("hold", "Tạm dừng / chờ bổ sung");
     case "cancel": if (!who.can("cases.status")) return nope(); if (note.length < 3) return json({ error: "Ghi lý do hủy." }, 400);
       return go("cancelled", "Hủy đơn");
@@ -3743,6 +4114,12 @@ async function orderAction(env, DB, o, b, who, now) {
   }
   return json({ error: "Bad request." }, 400);
 }
+const FLAG_SQL = {
+  answered: "(o.status NOT IN ('delivered', 'cancelled') AND EXISTS (SELECT 1 FROM order_notes n WHERE n.order_id = o.id AND n.side = 'd8' AND n.done = 0 AND n.answered > 0))",
+  pending: "(o.status NOT IN ('delivered', 'cancelled') AND EXISTS (SELECT 1 FROM order_notes n WHERE n.order_id = o.id AND n.side = 'd8' AND n.ok = 0))",
+  links: `(o.designer = '' AND o.status = 'new' AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = o.job_id AND json_array_length(j.doc, '$.links') > 0
+    AND NOT EXISTS (SELECT 1 FROM json_each(j.doc, '$.files') f WHERE json_extract(f.value, '$.kind') = 'input')))`,
+};
 async function listOrders(DB, who, P, now) {
   const w = [], a = [];
   const sc = orderScope(who);
@@ -3751,9 +4128,13 @@ async function listOrders(DB, who, P, now) {
   for (const term of q.split(" ").filter(Boolean).slice(0, 4)) {
     const t = (/^[\d/rc-]+$/.test(term) ? term.replace(/[/-]/g, "") : term).slice(0, 40).replace(/[%_]/g, "");
     if (!t) continue;
-    // (c.search holds the customer's name, email and phone: a KTV finds a customer by code only)
-    w.push(seesCust(who) ? "(o.search LIKE ? OR c.search LIKE ?)" : "(o.search LIKE ? OR lower(c.code) LIKE ?)"); a.push("%" + t + "%", "%" + t + "%");
+    // (the searchable text holds the customer's name, doctor, email and phone: a KTV searches by order code, patient and customer code)
+    if (seesCust(who)) { w.push("(o.search LIKE ? OR c.search LIKE ?)"); a.push("%" + t + "%", "%" + t + "%"); }
+    else { w.push("(lower(o.code) LIKE ? OR o.pkey LIKE ? OR lower(c.code) LIKE ?)"); a.push("%" + t + "%", "%" + t + "%", "%" + t + "%"); }
   }
+  // answered: a note the customer answered and nobody closed yet; pending: a note waiting to be released; links: a case with a link instead of files
+  const flag = P.get("flag");
+  if (FLAG_SQL[flag]) w.push(FLAG_SQL[flag]);
   if (P.get("customer")) { w.push("o.customer_id = ?"); a.push(+P.get("customer") || 0); }
   if (P.get("designer")) { const d = P.get("designer"); if (d === "none") w.push("o.designer = ''"); else if (d === "me") { w.push("(o.designer = ? OR o.qc = ?)"); a.push(who.email, who.email); } else { w.push("o.designer = ?"); a.push(d); } }
   if (P.get("kind") && ORDER_KINDS.includes(P.get("kind"))) { w.push("o.kind = ?"); a.push(P.get("kind")); }
@@ -3777,7 +4158,7 @@ async function listOrders(DB, who, P, now) {
   const sort = { old: "o.received_at ASC, o.id ASC", due: "CASE WHEN o.due_at = 0 THEN 1 ELSE 0 END, o.due_at ASC", code: "o.cday DESC, o.seq DESC, o.code", updated: "o.updated_at DESC" }[P.get("sort")] || "o.received_at DESC, o.id DESC";
   const join = "FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN order_reads r ON r.order_id = o.id AND r.email = ?";
   const [list, sums, counts] = await DB.batch([
-    DB.prepare(`SELECT o.*, c.code AS customer_code, c.name AS customer_name, (o.last_msg_at > COALESCE(r.at, 0) AND o.last_msg_by != ?) AS unread,
+    DB.prepare(`SELECT o.*, c.code AS customer_code, c.name AS customer_name, c.contact AS customer_contact, ${SENDER_NAME}, (o.last_msg_at > COALESCE(r.at, 0) AND o.last_msg_by != ?) AS unread,
       (SELECT group_concat(CASE WHEN i.qty = 1 THEN i.product WHEN i.qty = CAST(i.qty AS INTEGER) THEN (CAST(i.qty AS INTEGER) || '× ' || i.product) ELSE (i.qty || '× ' || i.product) END, ', ') FROM order_items i WHERE i.order_id = o.id) AS items_text
       ${join} ${whereAll} ORDER BY ${sort} LIMIT ? OFFSET ?`).bind(who.email, who.email, ...a, ...stA, limit, offset),
     DB.prepare(`SELECT o.currency AS currency, COUNT(*) AS n, SUM(o.units) AS units, SUM(CASE WHEN o.status != 'cancelled' THEN o.total ELSE 0 END) AS total,
@@ -3856,7 +4237,7 @@ async function techOne(DB, who, email, P, now) {
     DB.prepare(`SELECT i.product AS code, MAX(i.name) AS name, SUM(i.qty) AS q, COUNT(DISTINCT o.id) AS n FROM order_items i JOIN orders o ON o.id = i.order_id
       WHERE o.designer = ? AND ${T.W} AND ${T.D} >= ? AND ${T.D} <= ? GROUP BY i.product ORDER BY q DESC, i.product`).bind(email, T.from, T.to),
   ]);
-  const clean = (x) => { const o = { ...x, redone: !!x.redone }; return pay ? o : noPay(o); };
+  const clean = (x) => { const o = { ...x, redone: !!x.redone }; if ("doctor" in o && !seesCust(who)) o.doctor = ""; return pay ? o : noPay(o); };
   return json({ email, month: T.month, basis: T.del ? "delivered" : "received", pay, months: (series.results || []).map(clean),
     orders: (list.results || []).map(clean), open: (open.results || []).map(clean), products: prods.results || [], now });
 }
@@ -4227,7 +4608,7 @@ const assistSystem = (st) => [
   "- Turnaround, counted from a complete case (cases are received 24/7): single cases in " + TURNAROUND.single + " hours, full-arch cases in " + TURNAROUND.arch + " hours. Say that our team confirms the time for the case when it arrives.",
   revOpen(st) ? "- Revisions: free until the customer approves the design. Changes asked for after approval, or changes to the original prescription, are quoted by scope before work starts."
     : "- Free revisions: " + st.freeRevisions + " per case. More revisions are quoted separately.",
-  "- How to send a case: sign in with Google at /portal, start a new case, upload the scan files, fill in the case details and send. Our team replies in the case chat.",
+  "- How to send a case: sign in with Google at /portal, start a new case, upload the scan files, fill in the case details and send. The case page shows every step from received to delivered; our team writes notes there and the customer answers them, approves the 3D design or asks for changes.",
   "- Contact: Danny Do (client contact), WhatsApp +84 703 233 263, email d.eightdesigncenter@gmail.com.",
   "Rules:",
   "1. Answer in two to four short sentences, in plain text, with no headings. Reply in the language the visitor writes in, Vietnamese or English.",
@@ -4247,8 +4628,8 @@ function assistFallback(q, vi, st) {
     return E("Prices depend on each case, so our team quotes after reading it. Leave your details below and we will reply with a quote.",
       "Giá phụ thuộc từng ca, nên đội ngũ báo giá sau khi xem ca. Bạn để lại thông tin bên dưới, chúng tôi sẽ trả lời kèm báo giá.");
   if (has(/how.*send|send.*case|upload|submit|gửi ca|gửi file|tải file|tải lên|cách gửi|quy trình/))
-    return E("Sign in with Google at /portal, start a new case, upload your scan files, fill in the case details and send. Our team replies in the case chat.",
-      "Đăng nhập Google tại /portal, tạo ca mới, tải file quét lên, điền thông tin ca rồi gửi. Đội ngũ sẽ trả lời trong khung chat của ca.");
+    return E("Sign in with Google at /portal, start a new case, upload your scan files, fill in the case details and send. You follow every step on the case page, where our team leaves notes for you.",
+      "Đăng nhập Google tại /portal, tạo ca mới, tải file quét lên, điền thông tin ca rồi gửi. Bạn theo dõi từng bước ngay trên trang của ca, đội ngũ sẽ ghi chú cho bạn ở đó.");
   if (has(/how long|turnaround|how fast|deadline|when|time|bao lâu|mấy ngày|thời gian|khi nào|bao giờ|giao/))
     return E(`Single cases are delivered in ${TURNAROUND.single} hours and full-arch cases in ${TURNAROUND.arch} hours, counted from a complete case. We receive cases 24/7, and our team confirms the time for your case when it arrives.`,
       `Ca đơn giao trong ${TURNAROUND.single} giờ, ca full-arch trong ${TURNAROUND.arch} giờ, tính từ khi nhận đủ hồ sơ. Chúng tôi nhận ca 24/7, và đội ngũ xác nhận thời gian cho ca của bạn khi nhận được.`);

@@ -10,7 +10,8 @@
   const ID_RE = /^D8-[0-9]{6}-[A-Z2-9]{4}$/;
   const STATUSES = ["received", "needs_info", "in_design", "review", "approved", "delivered", "cancelled"];
   const OPEN = ["received", "needs_info", "in_design", "review", "approved"];
-  const STEPS = ["received", "in_design", "review", "approved", "delivered"];
+  const STEPS = ["received", "in_design", "quality", "review", "approved", "delivered"];
+  const seesCust = () => ["customers.view", "cases.customer", "orders.edit"].some((p) => can(p)); // a KTV or QC: the customer's code only
   const ICON = {
     check: '<svg width="12" height="12" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M3 9.5l4 4 8-9"/></svg>',
     cube: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7L12 2.5Z"/><path d="M3.5 7 12 11.5 20.5 7M12 11.5v10"/></svg>',
@@ -57,7 +58,7 @@
   let jobs = [], jobFilter = "open", jobQuery = "";
   let users = [];
   let current = null;         // job open in the detail panel
-  let caseLive = null, caseTyping = null, caseTypingNow = null; // live poll and typing ping of the open case
+  let caseLive = null;         // asks every few seconds whether the open case changed
   let busy = false;
   const aiTried = new Set(); // cases whose summary was requested automatically in this visit
   let dbOn = false;
@@ -223,16 +224,17 @@
     const me = myEmail(), open = OPEN.includes(x.status);
     if (can("billing.edit") && x.pay === "check") return "Chờ xác nhận thanh toán";
     if (!open) return "";
-    if (me && x.designer === me && x.stage === "fix") return "QC trả sửa";
+    if (me && x.designer === me && x.status === "approved") return "Cần gửi file hoàn chỉnh";
+    if (me && x.designer === me && x.stage === "fix") return x.revise ? "Khách yêu cầu sửa" : "QC trả sửa";
     if (me && x.designer === me && (!x.stage || x.stage === "design") && ["received", "in_design"].includes(x.status)) return "Cần thiết kế";
     if (can("cases.qc") && x.stage === "qc" && (!x.qcBy || x.qcBy === me)) return "Chờ QC";
     if (can("cases.assign") && !x.designer && x.status === "received") return "Cần giao KTV";
     if (can("cases.deliver") && ((x.stage === "ready" && x.status !== "review") || x.status === "approved")) return "Chờ giao khách";
-    if (can("cases.chat_read") && needsReply(x, seen)) return "Khách vừa nhắn";
+    if (can("cases.notes") && needsReply(x, seen)) return "Khách vừa phản hồi";
     return "";
   }
   const ATTN_TEXT = { "Cần giao KTV": "ca mới từ cổng khách chờ giao KTV", "Cần thiết kế": "ca cổng khách cần thiết kế", "QC trả sửa": "ca cổng khách bị QC trả sửa",
-    "Chờ QC": "ca cổng khách chờ QC", "Chờ giao khách": "ca cổng khách chờ giao file", "Khách vừa nhắn": "ca có tin nhắn mới của khách", "Chờ xác nhận thanh toán": "thanh toán chờ xác nhận" };
+    "Chờ QC": "ca cổng khách chờ QC", "Chờ giao khách": "ca cổng khách chờ giao file", "Khách yêu cầu sửa": "ca khách yêu cầu chỉnh sửa", "Cần gửi file hoàn chỉnh": "ca khách đã duyệt, cần gửi file hoàn chỉnh", "Khách vừa phản hồi": "ca khách vừa phản hồi (trả lời note, thêm file)", "Chờ xác nhận thanh toán": "thanh toán chờ xác nhận" };
   function updateJobCount() {
     const seen = adminSeen(), need = jobs.map((x) => attn(x, seen)).filter(Boolean);
     setNavCount("/admin#jobs", need.length);
@@ -280,29 +282,26 @@
     drawCase(current);
     startCaseLive(id);
   }
-  // Every 2.5 s: is the customer typing, and has the case changed? Redrawn only when no draft or picked files would be lost.
-  function stopCaseLive() { if (caseLive) caseLive.stop(); caseLive = null; if (caseTyping) caseTyping.detach(); caseTyping = null; caseTypingNow = null; }
+  // Every few seconds: has the case changed? Redrawn only when no draft or picked files would be lost.
+  function stopCaseLive() { if (caseLive) caseLive.stop(); caseLive = null; }
+  // the case list already loaded follows the open case (its row, the menu badge and the bell say the same thing)
+  function syncRow(job) {
+    const i = jobs.findIndex((x) => x.id === job.id);
+    if (i >= 0) Object.assign(jobs[i], { status: job.status, updated: job.updated, lastBy: job.lastBy, trial: !!job.trial, designer: job.designer || "", qcBy: job.qcBy || "", stage: job.stage || "", revise: !!job.revise,
+      ...("pay" in job ? { price: typeof job.price === "number" ? job.price : null, pay: job.pay || "" } : {}) });
+  }
   function startCaseLive(id) {
     stopCaseLive();
     caseLive = D8.liveCase({
       jobId: id, version: current && current.updated,
-      onTyping: (t) => { caseTypingNow = t; D8.paintTyping(t); },
       onJob: (j) => {
         if (!current || current.id !== id) return false;
-        const box = $("composer");
-        if ((box && box.value.trim()) || ($("outList") && $("outList").children.length)) return false;
+        if (busy || ["outList", "dsList", "inList"].some((id) => $(id) && $(id).children.length)) return false;
         if ([...document.querySelectorAll("#jobNotes textarea")].some((t) => t.value.trim()) || ($("jobFee") && $("jobFee").contains(document.activeElement))) return false; // a note or the cost for the customer is being written
-        current = j; drawCase(j); return true;
+        syncRow(j); current = j; drawCase(j); return true;
       },
     });
   }
-
-  const TEMPLATES = [
-    ["Đã nhận ca", "Hi, thanks for sending this case. We have everything we need and have started the design. We'll post a 3D preview here for your review."],
-    ["Cần bổ sung", "Hi, before we continue we need a little more information:\n\n- \n\nThank you!"],
-    ["Đã có bản 3D", "The 3D design is ready for your review. Open the preview on this page, then approve it or tell us what you'd like changed."],
-    ["Đã giao file", "Final files are uploaded and ready to download on this page. Thank you for working with D.EIGHT!"],
-  ];
 
   // What the team wrote or did on a case, in plain Vietnamese
   function noteText(n) {
@@ -324,24 +323,26 @@
   };
 
   function drawCase(j) {
-    const oldTh = $("thread"), keepBottom = !oldTh || oldTh.scrollHeight - oldTh.scrollTop - oldTh.clientHeight < 80;
     const seen = adminSeen(); seen[j.id] = j.updated; const ks = Object.keys(seen); if (ks.length > 500) delete seen[ks[0]]; store.set("d8-admin-seen", seen); updateJobCount();
     setBand(j.title, j.id + " · gửi " + D8.fmtDate(j.created, true), { back: true, right: stChip(j.status) + (j.trial ? ' <span class="badge-trial" style="background:var(--c-cream);color:var(--c-navy)">Dùng thử</span>' : "") });
-    const st = j.status, idx = st === "needs_info" ? 0 : STEPS.indexOf(st);
+    const st = j.status, step = st === "in_design" && ["qc", "ready"].includes(j.stage) ? "quality" : st, idx = st === "needs_info" ? 0 : STEPS.indexOf(step); // as the customer sees it
+    const checked = !!(j.qc && j.qc.state) || (j.team || []).some((n) => n.kind === "submit");
     const steps = STEPS.map((s, i) => {
+      if (s === "quality" && i < idx && !checked) return ""; // it went to the customer without QC
       const cls = st === "cancelled" ? "" : i < idx || (i === idx && s === "delivered") ? "done" : i === idx ? "cur" : "";
       return `<li class="${cls}"><span class="dot">${cls === "done" ? ICON.check : ""}</span><span class="lbl">${esc(D8.statusLabel(s))}</span></li>`;
     }).join("");
     const me = myEmail(), keyMode = mode === "key";
     const owner = j.owner || "";
-    const initials = String(j.ownerName || owner || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+    const initials = String(j.ownerName || owner || "Khách Hàng").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
     const files = j.files || [];
     const ins = files.filter((f) => f.kind === "input"), outs = files.filter((f) => f.kind === "output"), designs = files.filter((f) => f.kind === "design");
-    const canDl = can("cases.files"), canDeliver = can("cases.deliver"), canDesign = can("cases.design");
+    const canDl = can("cases.files"), canDeliver = !!(j.can && j.can.deliver), canDesign = can("cases.design"), canInput = !!(j.can && j.can.input);
     const fileRow = (f, opt = {}) => {
       const ext = (f.name.split(".").pop() || "").slice(0, 4);
       const dl = f.kind !== "input" || canDl;
-      const del = can("cases.delete") || (f.kind === "design" && f.by && f.by === me && canDesign);
+      const del = can("cases.delete") || (f.kind !== "input" && f.by && f.by === me && canDesign);
+      if (f.st === "gone") return `<li class="gone"><span class="ext">${esc(ext)}</span><div class="nm"><b title="${esc(f.name)}">${esc(f.name)}</b><small>${esc(D8.size(f.size))} · đã dọn sau khi giao ca</small></div></li>`;
       const html = /\.html?$/i.test(f.name);
       return `<li class="${f.kind === "output" ? "out" : ""}">${opt.select ? `<input type="checkbox" class="sel" data-pick="${esc(f.fid)}" aria-label="Chọn ${esc(f.name)}">` : ""}<span class="ext">${esc(ext)}</span><div class="nm"><b title="${esc(f.name)}">${esc(f.name)}</b>
         <small>${esc(D8.size(f.size))}${f.gz ? " (lưu nén " + esc(D8.size(f.stored)) + ")" : ""} · ${esc(D8.fmtDate(f.at, true))}${f.by ? " · " + esc(teamName(f.by)) : ""} · ${f.exp ? "lưu đến " + esc(D8.fmtDate(f.exp)) : "lưu cùng ca"}</small></div>
@@ -372,7 +373,7 @@
       ${can("cases.assign") ? `<form id="asForm"><div class="wf-grid">
           <div><label class="field-label" for="asD">KTV thiết kế</label><select class="input" id="asD">${teamOptions(team.filter((t) => t.design), j.designer || "")}</select></div>
           <div><label class="field-label" for="asQ">QC</label><select class="input" id="asQ">${teamOptions(team.filter((t) => t.qc), j.qcBy || "")}</select></div></div>
-          <div class="wf-actions"><button class="btn small btn-primary" type="submit">Lưu phân công</button></div></form>`
+          <div class="wf-actions"><button class="btn small btn-primary" type="submit">Lưu phân công</button>${openCase && dbOn ? '<button class="btn small" type="button" id="asAuto" title="KTV đang ít việc nhất và nhận loại ca này">Tự chọn KTV</button>' : ""}</div></form>`
         : `<p style="margin:0">KTV: <b>${esc(teamName(j.designer) || "chưa giao")}</b> · QC: <b>${esc(teamName(j.qcBy) || "chưa giao")}</b></p>`}
       ${qcLine}
       ${canSubmit || canQc || canReopen ? `<div style="margin-top:16px"><label class="field-label" for="wfNote">${canQc ? "Nhận xét QC (bắt buộc khi không đạt)" : "Ghi chú kèm theo (không bắt buộc)"}</label>
@@ -387,10 +388,11 @@
         <div class="team">${team_.length ? team_.map((n) => `<div class="n k-${esc(n.kind || "note")}"><small>${esc(teamName(n.by) || n.name || "")} · ${esc(D8.fmtDate(n.at, true))}</small><p>${esc(noteText(n))}</p></div>`).join("") : '<p class="muted" style="margin:0">Chưa có ghi chú.</p>'}</div>` : ""}
     </section>`;
 
+    const handOver = can("cases.deliver") || st === "approved"; // the KTV hands over once the customer approved
     const designCard = canDesign || designs.length ? `<section class="card"><h2 class="h-caps">File thiết kế (nội bộ)</h2>
       <div class="o3d case-3d" id="case3d" hidden></div>
       ${designs.length ? `<ul class="files">${designs.map((f) => fileRow(f, { select: canDeliver, publish: canDeliver })).join("")}</ul>` : '<p class="muted" style="margin:0">Chưa có file thiết kế.</p>'}
-      ${canDeliver && designs.length ? `<div class="wf-actions" style="align-items:center"><label class="check" style="margin:0"><input type="checkbox" id="prDeliver" checked> Chuyển ca sang Đã giao</label>
+      ${canDeliver && designs.length ? `<div class="wf-actions" style="align-items:center"><label class="check" style="margin:0"><input type="checkbox" id="prDeliver"${handOver ? " checked" : ""}> Chuyển ca sang Đã giao</label>
           <button class="btn btn-primary small" type="button" id="prBtn">Giao file đã chọn cho khách</button></div>
           ${stage !== "ready" && stage !== "done" ? '<p class="hint" style="margin:6px 0 0">Ca này chưa qua QC.</p>' : ""}<div class="progress block" id="prProg" hidden><div class="progress-bar"><i></i></div><p></p></div><p class="error" id="prErr" hidden></p>` : ""}
       ${canDesign ? `<div style="margin-top:16px"><label class="drop compact" id="dsZone">${ICON.up}<strong>Kéo file thiết kế vào đây</strong><span>STL, HTML exocad, ảnh chụp… · nhiều file cùng lúc</span><input type="file" id="dsFiles" multiple></label>
@@ -401,10 +403,16 @@
     </section>` : "";
 
     const custCard = `<section class="card"><div class="card-head-row"><h2 class="h-caps">File của khách</h2>
-        ${canDl && ins.length > 1 ? `<button class="btn small" type="button" id="zipAll">${ICON.dl}Tải tất cả (.zip)</button>` : ""}</div>
+        ${canDl && ins.filter((f) => f.st !== "gone").length > 1 ? `<button class="btn small" type="button" id="zipAll">${ICON.dl}Tải tất cả (.zip)</button>` : ""}</div>
       ${canDl ? "" : '<p class="sub">Bạn chưa có quyền tải file của khách.</p>'}
       ${ins.length ? `<ul class="files">${ins.map((f) => fileRow(f)).join("")}</ul>` : '<p class="muted" style="margin:0">Khách chưa tải file nào lên.</p>'}
       ${(j.links || []).length ? `<p class="grp" style="margin-top:18px">Link file khách gửi</p><div class="links">${j.links.map((l) => `<a href="${esc(l)}" target="_blank" rel="noopener noreferrer">${esc(l)}</a>`).join("")}</div>` : ""}
+      ${j.linkCount ? '<p class="hint">Khách có gửi thêm link file. Quản lý sẽ tải về và đưa file vào ca này.</p>' : ""}
+      ${canInput && openCase ? `<details class="in-add"${(j.links || []).length && !ins.length ? " open" : ""}><summary>Đưa file của khách vào ca</summary>
+        <p class="hint">Dùng khi khách gửi file bằng link hoặc qua email. KTV chỉ thấy file, không thấy link.${!j.designer ? " Có file thì ca tự giao cho KTV (nếu đang bật phân ca tự động)." : ""}</p>
+        <label class="drop compact" id="inZone">${ICON.up}<strong>Kéo file của khách vào đây</strong><span>STL, PLY, ZIP, ảnh… · nhiều file cùng lúc</span><input type="file" id="inFiles" multiple></label>
+        <ul class="picked" id="inList"></ul><div class="progress block" id="inProg" hidden><div class="progress-bar"><i></i></div><p></p></div><p class="error" id="inErr" hidden></p>
+        <div style="margin-top:12px"><button class="btn btn-primary small" type="button" id="inBtn" disabled>Đưa vào ca</button></div></details>` : ""}
     </section>`;
 
     const linkCard = canDeliver ? `<section class="card"><h2 class="h-caps">Link xem 3D cho khách</h2>
@@ -424,26 +432,17 @@
       ${outs.length ? `<ul class="files">${outs.map((f) => fileRow(f)).join("")}</ul>` : ""}
       <div style="margin-top:14px"><label class="drop compact" id="outZone">${ICON.up}<strong>Kéo file STL hoàn chỉnh vào đây</strong><span>hoặc bấm để chọn · nhiều file cùng lúc</span><input type="file" id="outFiles" multiple></label>
         <ul class="picked" id="outList"></ul>
-        <label class="check"><input type="checkbox" id="outDeliver" checked> Chuyển ca sang <b>&nbsp;Đã giao&nbsp;</b> khi tải xong</label>
+        <label class="check"><input type="checkbox" id="outDeliver"${handOver ? " checked" : ""}> Chuyển ca sang <b>&nbsp;Đã giao&nbsp;</b> khi tải xong</label>
         <div class="progress block" id="outProg" hidden><div class="progress-bar"><i></i></div><p></p></div>
         <p class="error" id="outErr" hidden></p>
         <div style="margin-top:12px"><button class="btn btn-primary small" type="button" id="outBtn" disabled>Tải lên &amp; giao</button></div></div>
     </section>` : (outs.length ? `<section class="card"><h2 class="h-caps">File đã giao khách</h2><ul class="files">${outs.map((f) => fileRow(f)).join("")}</ul></section>` : "");
 
-    const chatCard = can("cases.chat_read") ? `${D8.chatBub.html("Tin nhắn với khách")}<section class="card chat-panel" aria-labelledby="chatH" id="chatPanel">${D8.chatBub.head("Tin nhắn với khách", D8.t("chat.close"))}${can("cases.chat") ? "" : '<p class="sub">Bạn chỉ được đọc tin nhắn.</p>'}
-      <div class="thread-tools"><label class="tr-auto" hidden><input type="checkbox" data-tr-auto> Luôn dịch tin của khách</label><button type="button" data-tr-all hidden>Dịch tất cả</button></div>
-      <div class="thread" id="thread">${D8.threadHtml(j, "admin", "vi") || '<p class="muted" style="margin:0">Chưa có tin nhắn.</p>'}</div>
-      ${D8.typingHtml(caseTypingNow)}
-      ${can("cases.chat") ? `<form class="compose" id="composeForm">
-        <div class="tpl">${TEMPLATES.map((t, i) => `<button type="button" data-tpl="${i}">${esc(t[0])}</button>`).join("")}</div>
-        <label class="sr-only" for="composer">Tin nhắn</label>
-        <textarea class="input" id="composer" maxlength="4000" placeholder="Nhắn gì cho khách?"></textarea>
-        <p class="compose-orig" id="composeOrig" hidden></p>
-        <div class="compose-foot"><p class="hint">Ctrl + Enter để gửi.</p>
-          <div class="compose-tr"><button class="btn small" type="button" id="aiSuggest" hidden title="Gõ vài ý tiếng Việt (không bắt buộc) rồi bấm để AI soạn câu trả lời tiếng Anh">${ICON.spark}Gợi ý trả lời</button><button class="btn small" type="button" id="toEn">Dịch sang tiếng Anh</button><button class="btn btn-primary small" type="submit" id="sendMsg">Gửi</button></div></div>
-        <p class="error" id="msgErr" hidden></p>
-      </form>` : ""}
-    </section>` : "";
+    // what was written with the customer before the chat was closed (2026-12-22): read only, never for a KTV or QC
+    const talk = { ...j, thread: (j.thread || []).filter((m) => m.by !== "system") };
+    const oldCard = talk.thread.length ? `<section class="card pt-old"><details${j.orderId ? "" : " open"}><summary class="h-caps">Tin nhắn trước đây với khách</summary>
+      <p class="sub">Chỉ để đọc. Trao đổi mới viết ở mục Note cho khách. KTV và QC không thấy phần này.</p>
+      <div class="thread-tools"><button type="button" data-tr-all hidden>Dịch tất cả</button></div><div class="thread" id="thread">${D8.threadHtml(talk, "admin", "vi")}</div></details></section>` : "";
 
     // billing (with the order book on, money lives in the order; this card is for a site without it)
     let billing = "";
@@ -494,20 +493,20 @@
       </div>
       <ol class="pt-steps" aria-label="Tiến độ">${steps}</ol>
       ${st === "review" ? `<div class="pt-alert info">${ICON.warn}<div>Đang chờ khách duyệt bản 3D.</div></div>` : ""}
-      ${st === "approved" ? `<div class="pt-alert ok">${ICON.check}<div>Khách đã duyệt lúc ${esc(D8.fmtDate(j.approvedAt || j.updated, true))}. Xuất file hoàn chỉnh rồi giao cho khách.</div></div>` : ""}
+      ${j.revise && j.stage === "fix" ? `<div class="pt-alert info">${ICON.warn}<div>Khách yêu cầu chỉnh sửa. Nội dung nằm ở mục Note cho khách.</div></div>` : ""}
+      ${st === "approved" ? `<div class="pt-alert ok">${ICON.check}<div>Khách đã duyệt lúc ${esc(D8.fmtDate(j.approvedAt || j.updated, true))}. Gửi file hoàn chỉnh là ca tự chuyển sang Đã giao.</div></div>` : ""}
       ${j.pay === "check" && can("billing.edit") ? `<div class="pt-alert info">${ICON.warn}<div>Khách báo đã thanh toán. Kiểm tra tiền đã về rồi bấm xác nhận ở mục Báo giá &amp; thanh toán.</div></div>` : ""}
       <div class="pt-grid">
-        <div>${wfCard}${(can("cases.notes") || can("cases.chat")) && j.orderId && dbOn ? '<section class="card o-notes" id="jobNotes"></section>' : ""}${custCard}${designCard}${linkCard}${outCard}${chatCard}</div>
+        <div>${wfCard}${(can("cases.notes") || can("cases.chat")) && j.orderId && dbOn ? '<section class="card o-notes" id="jobNotes"></section>' : ""}${custCard}${designCard}${linkCard}${outCard}${oldCard}</div>
         <aside>${can("ai.use") ? `<section class="card" id="aiSumCard" hidden><div class="card-head-row"><h2 class="h-caps" style="display:flex;align-items:center;gap:8px">Tóm tắt cho KTV <span class="ai-tag">AI</span></h2>
             <button class="btn small" type="button" id="aiSumBtn">${j.ai && j.ai.sum ? "Làm mới" : "Tạo tóm tắt"}</button></div>
-          <div id="aiSumBody">${j.ai && j.ai.sum ? `<p class="ai-sum">${esc(j.ai.sum)}</p><p class="ai-meta">Tạo lúc ${esc(D8.fmtDate(j.ai.sumAt, true))}${j.ai.sumUpd < j.updated ? " · <b>ca đã có cập nhật sau bản tóm tắt này</b>" : ""}. AI có thể sai, đối chiếu lại phiếu gốc.</p>` : '<p class="muted" style="margin:0">AI đọc phiếu chỉ định và tin nhắn của khách rồi tóm tắt bằng tiếng Việt.</p>'}</div></section>` : ""}
+          <div id="aiSumBody">${j.ai && j.ai.sum ? `<p class="ai-sum">${esc(j.ai.sum)}</p><p class="ai-meta">Tạo lúc ${esc(D8.fmtDate(j.ai.sumAt, true))}${j.ai.sumUpd < j.updated ? " · <b>ca đã có cập nhật sau bản tóm tắt này</b>" : ""}. AI có thể sai, đối chiếu lại phiếu gốc.</p>` : '<p class="muted" style="margin:0">AI đọc phiếu chỉ định và trao đổi trên ca rồi tóm tắt bằng tiếng Việt.</p>'}</div></section>` : ""}
           <section class="card"><h2 class="h-caps" style="margin-bottom:16px">Thông tin ca</h2><dl class="dl">${det}</dl>${revBlock}
           ${j.notes ? `<p class="grp" style="margin-top:20px">Yêu cầu của khách</p><p class="notes">${esc(j.notes)}</p>` : ""}</section>
           ${orderCard}${billing}</aside>
       </div>`;
     const th = $("thread");
-    if (th) { if (keepBottom) th.scrollTop = th.scrollHeight; D8.wireThread(th, j, "vi"); }
-    D8.chatBub.wire(j, "admin");
+    if (th) D8.wireThread(th, talk, "vi");
     if ($("jobChat") && D8.orderChat) D8.orderChat($("jobChat"), j.orderId);
     if ($("jobNotes") && D8.custNotes) D8.custNotes($("jobNotes"), j.orderId);
     if ($("jobOrderBody")) api("/api/orders/" + j.orderId).then((d) => {
@@ -545,16 +544,14 @@
     const redraw = (job) => {
       current = job;
       if (caseLive) caseLive.sync(job);
-      const i = jobs.findIndex((x) => x.id === job.id);
-      if (i >= 0) Object.assign(jobs[i], { status: job.status, updated: job.updated, lastBy: job.lastBy, trial: !!job.trial, designer: job.designer || "", qcBy: job.qcBy || "", stage: job.stage || "",
-        ...("pay" in job ? { price: typeof job.price === "number" ? job.price : null, pay: job.pay || "" } : {}) });
+      syncRow(job);
       drawCase(job);
     };
     const post = (path, body) => api(`/api/jobs/${j.id}${path}`, { method: "POST", body });
     const zip = $("zipAll");
     if (zip) zip.addEventListener("click", async () => {
       zip.disabled = true;
-      try { await D8.downloadZip((j.files || []).filter((f) => f.kind === "input").map((f) => ({ name: f.name, url: `/api/jobs/${j.id}/files/${f.fid}` })), j.id + ".zip", (i, n) => { zip.textContent = "Đang gom file " + i + "/" + n + "…"; }); }
+      try { await D8.downloadZip((j.files || []).filter((f) => f.kind === "input" && f.st !== "gone").map((f) => ({ name: f.name, url: `/api/jobs/${j.id}/files/${f.fid}` })), j.id + ".zip", (i, n) => { zip.textContent = "Đang gom file " + i + "/" + n + "…"; }); }
       catch (err) { D8.toast(err.message); }
       zip.disabled = false; zip.innerHTML = ICON.dl + "Tải tất cả (.zip)";
     });
@@ -565,6 +562,11 @@
       e.preventDefault();
       const b = asForm.querySelector("[type=submit]"); D8.busy(b, true);
       try { redraw((await post("/assign", { designer: $("asD").value, qcBy: $("asQ").value })).job); D8.done(asForm.querySelector("[type=submit]"), "Đã lưu"); }
+      catch (err) { D8.busy(b, false); D8.toast(err.message); }
+    });
+    if ($("asAuto")) $("asAuto").addEventListener("click", async () => {
+      const b = $("asAuto"); D8.busy(b, true);
+      try { const r = (await post("/assign", { auto: true })).job; redraw(r); D8.toast("Đã giao cho " + teamName(r.designer) + "."); }
       catch (err) { D8.busy(b, false); D8.toast(err.message); }
     });
     const stageBtn = (id, action, doneText) => {
@@ -590,6 +592,18 @@
       catch (err) { D8.busy($("teamSend"), false); D8.toast(err.message); }
     });
 
+    // the customer's own files that came by link or email
+    if ($("inZone")) {
+      const btn = $("inBtn"), picked = picker($("inZone"), $("inFiles"), $("inList"), (fs) => { btn.disabled = !fs.length; btn.textContent = fs.length ? `Đưa ${fs.length} file vào ca` : "Đưa vào ca"; });
+      btn.addEventListener("click", async () => {
+        const prog = $("inProg"), err = $("inErr");
+        err.hidden = true; D8.busy(btn, true); prog.hidden = false; busy = true;
+        try {
+          const out = await D8.uploadJobFiles(j.id, picked, { kind: "input", onProgress: (p) => { prog.querySelector("i").style.width = p.pct + "%"; prog.querySelector("p").textContent = p.text; } });
+          busy = false; redraw(out.job); D8.toast(!j.designer && out.job.designer ? "Đã đưa file vào ca và giao cho " + teamName(out.job.designer) + "." : "Đã đưa file vào ca.");
+        } catch (ex) { busy = false; D8.busy(btn, false); prog.hidden = true; err.textContent = ex.message; err.hidden = false; }
+      });
+    }
     // design files: upload (exocad HTML gets the storage shim so "Xem 3D" works), deliver, publish as a 3D link
     if ($("dsZone")) {
       const btn = $("dsBtn");
@@ -733,7 +747,7 @@
     }
 
     // AI summary for the designer (made automatically the first time the case is opened)
-    const sumCard = $("aiSumCard"), sumBtn = $("aiSumBtn"), sugBtn = $("aiSuggest");
+    const sumCard = $("aiSumCard"), sumBtn = $("aiSumBtn");
     if (sumCard) {
       const runSummary = async () => {
         sumBtn.disabled = true; sumBtn.textContent = "Đang tóm tắt…";
@@ -746,48 +760,13 @@
         sumBtn.disabled = false;
       };
       const aiReady = () => {
-        sumCard.hidden = !D8.aiOn; if (sugBtn) sugBtn.hidden = !D8.aiOn;
+        sumCard.hidden = !D8.aiOn;
         if (D8.aiOn && !(j.ai && j.ai.sum) && !aiTried.has(j.id)) { aiTried.add(j.id); runSummary(); }
       };
       aiReady(); if (!D8.aiOn) document.addEventListener("d8:config", aiReady, { once: true });
       sumBtn.addEventListener("click", runSummary);
     }
 
-    // messages (write in Vietnamese, translate to English, send English with the Vietnamese kept as the original)
-    const form = $("composeForm");
-    if (!form) return;
-    const box = $("composer");
-    let orig = "";
-    const showOrig = () => { const o = $("composeOrig"); o.hidden = !orig; o.innerHTML = orig ? "<b>Bản tiếng Việt</b>" + esc(orig) : ""; };
-    $("toEn").addEventListener("click", async () => {
-      const text = box.value.trim(); if (!text) return box.focus();
-      const b = $("toEn"); b.disabled = true; b.textContent = "Đang dịch…";
-      try {
-        const r = await D8.translate({ text, to: "en" });
-        if (r.text) { orig = text; box.value = r.text; showOrig(); }
-      } catch (err) { D8.toast(err.message); }
-      b.disabled = false; b.textContent = "Dịch sang tiếng Anh";
-    });
-    if (sugBtn && can("ai.use")) sugBtn.addEventListener("click", async () => {
-      const hint = orig || box.value.trim(); // Vietnamese ideas typed by the designer guide the reply
-      sugBtn.disabled = true; sugBtn.textContent = "Đang soạn…";
-      try {
-        const r = await post("/suggest", { hint });
-        box.value = r.en; orig = r.vi || ""; showOrig(); box.focus();
-      } catch (err) { D8.toast(err.message); }
-      sugBtn.disabled = false; sugBtn.innerHTML = ICON.spark + "Gợi ý trả lời";
-    });
-    document.querySelectorAll("#p-case [data-tpl]").forEach((b) => b.addEventListener("click", () => { box.value = TEMPLATES[+b.dataset.tpl][1]; orig = ""; showOrig(); box.focus(); }));
-    if (caseTyping) caseTyping.detach();
-    caseTyping = D8.typingHelper(j.id, box);
-    box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } });
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const text = box.value.trim(); if (!text) return box.focus();
-      D8.busy($("sendMsg"), true); $("msgErr").hidden = true;
-      try { if (caseTyping) caseTyping.stop(); redraw((await post("/messages", orig ? { text, original: orig, originalLang: "vi" } : { text })).job); D8.done($("sendMsg"), "Đã gửi"); }
-      catch (err) { D8.busy($("sendMsg"), false); $("msgErr").textContent = err.message; $("msgErr").hidden = false; }
-    });
   }
 
   /* ------------------------------------------------------------ customers */
@@ -832,7 +811,7 @@
       const portal = [];
       const row = (x) => `<li><a href="#jobs/${esc(x.id)}"><span class="t">${esc(x.order || x.id)} · ${esc(x.title)}</span><span class="i">${esc(x.ownerName || "")}</span><span class="a">${esc(D8.ago(x.updated))}</span></a></li>`;
       const pcard = (title, list, empty) => `<section class="card"><div class="dash-h"><h2 class="h-caps">${esc(title)}</h2><b>${list.length}</b></div>${list.length ? `<ul>${list.slice(0, 6).map(row).join("")}</ul>` : `<p class="none">${esc(empty)}</p>`}</section>`;
-      if (can("cases.chat_read")) portal.push(pcard("Khách vừa nhắn (cổng khách)", jobs.filter((x) => needsReply(x, seen)), "Không có tin nhắn mới của khách."));
+      if (can("cases.notes")) portal.push(pcard("Khách vừa phản hồi", jobs.filter((x) => needsReply(x, seen)), "Không có phản hồi mới của khách."));
       if (can("messages.view")) { const unread = messages.filter((x) => !seenMsgs.has(x.id)).length; portal.push(`<section class="card"><div class="dash-h"><h2 class="h-caps">Tin nhắn từ trang web</h2><b>${unread}</b></div><p class="none">${unread ? "Có tin nhắn mới chưa đọc." : "Không có tin nhắn mới."} <a href="#messages">Mở hộp thư</a></p></section>`); }
       const head = quick ? '<div class="dash-quick"><a class="btn btn-primary small" href="#orders/new">+ Đơn mới</a><a class="btn small" href="#orders">Tìm đơn</a></div>' : "";
       D8.ordersDash(host, portal.join(""), head).then((ok) => { host.dataset.dash = "1"; dashBusy = false; if (!ok) { dbOn = false; drawHome(); } })
@@ -850,7 +829,7 @@
     if (can("cases.qc")) cards.push(card("Chờ QC", jobs.filter((x) => x.stage === "qc" && (!x.qcBy || x.qcBy === me || keyMode || can("cases.all"))), "Không có ca nào chờ QC.", "qc"));
     if (can("cases.deliver")) cards.push(card("Đã qua QC, chờ gửi khách", jobs.filter((x) => x.stage === "ready" && open(x)), "Không có ca nào chờ gửi.", "ready"));
     if (can("cases.assign")) cards.push(card("Chưa giao KTV", jobs.filter((x) => open(x) && !x.designer), "Ca nào cũng đã có người làm.", "none"));
-    if (can("cases.chat_read")) cards.push(card("Khách vừa nhắn", jobs.filter((x) => needsReply(x, seen)), "Không có tin nhắn mới của khách."));
+    if (can("cases.notes")) cards.push(card("Khách vừa phản hồi", jobs.filter((x) => needsReply(x, seen)), "Không có phản hồi mới của khách."));
     if (can("billing.edit")) cards.push(card("Thanh toán chờ xác nhận", jobs.filter((x) => x.pay === "check"), "Không có khoản nào chờ xác nhận.", "check"));
     if (can("messages.view")) {
       const unread = messages.filter((m) => !seenMsgs.has(m.id)).length;
@@ -1211,7 +1190,7 @@
           <div class="btns">
             <button class="btn btn-secondary" type="button" id="${P}copyLink">Sao chép link</button>
             <a class="btn btn-light" id="${P}openLink" target="_blank" rel="noopener">Mở thử</a>
-            <button class="btn btn-light" type="button" id="${P}copyMsg">Sao chép tin nhắn gửi bác sĩ</button>
+            ${seesCust() ? `<button class="btn btn-light" type="button" id="${P}copyMsg">Sao chép tin nhắn gửi bác sĩ</button>` : ""}
           </div>
         </div>
         <div class="qr" id="${P}qrBox" hidden><div class="code" id="${P}qrCode"></div><a id="${P}qrDownload" download>Tải ảnh QR</a></div>
@@ -1224,7 +1203,7 @@
         </div>
         <p class="hint" id="${P}msgPriceHint"></p>
       </div>
-      <div class="message">
+      ${seesCust() ? "" : `<p class="hint" id="${P}noMsg">Gắn link vào đơn hoặc ca là khách xem và duyệt được trên cổng khách. Bạn không cần nhắn cho khách.</p>`}<div class="message"${seesCust() ? "" : " hidden"}>
         <figure><figcaption><span class="chip">Tiếng Anh · được sao chép</span></figcaption><pre id="${P}msgEn"></pre></figure>
         <figure class="vi"><figcaption><span class="chip">Tiếng Việt · để bạn đọc lại</span></figcaption><pre id="${P}msgVi"></pre></figure>
       </div>
@@ -1330,7 +1309,7 @@
       } catch { g("qrBox").hidden = true; }
     }
     g("copyLink").addEventListener("click", (e) => shown && copy(shown.url, e.currentTarget, "Đã sao chép link"));
-    g("copyMsg").addEventListener("click", (e) => shown && copy(messageEn(shown), e.currentTarget, "Đã sao chép tin nhắn"));
+    if (g("copyMsg")) g("copyMsg").addEventListener("click", (e) => shown && copy(messageEn(shown), e.currentTarget, "Đã sao chép tin nhắn"));
     // the preview picture for chat apps: from the design (rotated to a good angle) or the D.EIGHT default
     const say = (t) => { g("snapSay").textContent = t; };
     const put = async (item, url) => {
@@ -1390,7 +1369,7 @@
       g("msgVi").textContent = messageVi(item);
       renderQr(item);
       resetButton(g("copyLink"), "Sao chép link");
-      resetButton(g("copyMsg"), "Sao chép tin nhắn gửi bác sĩ");
+      if (g("copyMsg")) resetButton(g("copyMsg"), "Sao chép tin nhắn gửi bác sĩ");
       resetButton(g("snapTake"), "Chụp góc này"); resetButton(g("snapDef"), "Dùng ảnh mặc định");
       g("snapBox").hidden = !D8.snap;
       g("snapImg").src = "/og/" + item.id + ".jpg?t=" + Date.now();
@@ -1401,7 +1380,8 @@
     }
     return { show, hide() { stopSnap(); shown = null; root.hidden = true; }, get shown() { return shown; } };
   };
-  const LP = D8.linkPanel($("result"), "");
+  let LP_ = null; // built the first time a link is shown: what it offers depends on who signed in
+  const LP = { show: (...a) => (LP_ = LP_ || D8.linkPanel($("result"), "")).show(...a), hide: () => { if (LP_) LP_.hide(); }, get shown() { return LP_ && LP_.shown; } };
   async function copy(text, btn, doneText) {
     let ok = false;
     try { await navigator.clipboard.writeText(text); ok = true; } catch {

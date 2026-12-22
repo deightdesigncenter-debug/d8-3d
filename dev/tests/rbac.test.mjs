@@ -60,7 +60,8 @@ ok(r.status === 403, "lead without customers.view cannot list customers");
 
 // ---------- a case comes in
 const j = (await cust("/api/my/jobs", { method: "POST", body: { title: "Case 501, crowns 11 21", service: "Crown & bridge", teeth: "11, 21", material: "Zirconia" } })).data.job;
-await cust(`/api/jobs/${j.id}/messages`, { method: "POST", body: { text: "Please keep contacts light." } });
+r = await cust(`/api/jobs/${j.id}/messages`, { method: "POST", body: { text: "Please keep contacts light." } });
+ok(r.status === 410, "there is no chat between the customer and the team any more");
 r = await ktv(`/api/jobs/${j.id}`);
 ok(r.status === 404, "designer cannot open an unassigned case");
 r = await ktv("/api/admin/jobs");
@@ -81,9 +82,9 @@ ok(r.status === 200 && r.data.job.designer === designerEmail && r.data.job.stage
 r = await ktv(`/api/jobs/${j.id}`);
 const dv = r.data.job;
 ok(r.status === 200 && dv.owner === "" && !("price" in dv) && !("pay" in dv) && !("payTries" in dv), "designer view hides customer email and money");
-ok(dv.thread.some((m) => m.text === "Please keep contacts light."), "designer reads the customer chat");
+ok(dv.thread.every((m) => m.by === "system"), "designer gets no message of the customer, only the steps");
 r = await ktv(`/api/jobs/${j.id}/messages`, { method: "POST", body: { text: "hello" } });
-ok(r.status === 403, "designer cannot message the customer");
+ok(r.status === 410, "designer cannot message the customer");
 r = await ktv(`/api/jobs/${j.id}/status`, { method: "POST", body: { status: "delivered" } });
 ok(r.status === 403, "designer cannot change status");
 r = await ktv(`/api/jobs/${j.id}/billing`, { method: "POST", body: { price: 1, pay: "paid" } });
@@ -96,8 +97,8 @@ const html = "<!doctype html><html><head><script>/*d8-storage-shim*/</script></h
 const fid = "Dz" + Math.random().toString(36).slice(2, 10).padEnd(8, "x").slice(0, 8);
 r = await fetch(`${B}/api/jobs/${j.id}/files/${fid}/0`, { method: "PUT", headers: { ...ktv.headers, "Content-Type": "application/octet-stream" }, body: html });
 ok(r.status === 200, "designer uploads a design chunk");
-r = await ktv(`/api/jobs/${j.id}/files`, { method: "POST", body: { files: [{ fid, name: "crowns.html", size: html.length, stored: html.length, parts: 1, gz: 0 }], kind: "output" } });
-ok(r.status === 403, "designer cannot attach files for the customer");
+r = await ktv(`/api/jobs/${j.id}/files`, { method: "POST", body: { files: [{ fid, name: "crowns.html", size: html.length, stored: html.length, parts: 1, gz: 0 }], kind: "input" } });
+ok(r.status === 403, "designer cannot add files in the customer's name");
 r = await ktv(`/api/jobs/${j.id}/files`, { method: "POST", body: { files: [{ fid, name: "crowns.html", size: html.length, stored: html.length, parts: 1, gz: 0 }], kind: "design" } });
 ok(r.status === 200 && r.data.job.files.some((f) => f.fid === fid && f.kind === "design" && f.by === designerEmail), "design file attached");
 r = await cust(`/api/jobs/${j.id}`);

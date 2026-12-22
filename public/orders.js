@@ -11,8 +11,8 @@
   D8.wsRoutes = D8.wsRoutes || [];
 
   /* ------------------------------------------------------------ labels and formatting */
-  const OST = { new: "Mới nhận", design: "Đang thiết kế", qc: "Chờ QC", fix: "QC trả sửa", ready: "Đã qua QC", review: "Chờ bác sĩ duyệt",
-    revise: "Bác sĩ yêu cầu sửa", approved: "Bác sĩ đã duyệt", delivered: "Đã giao", hold: "Tạm dừng", cancelled: "Đã hủy" };
+  const OST = { new: "Mới nhận", design: "Đang thiết kế", qc: "Chờ QC", fix: "QC trả sửa", ready: "Đã qua QC", review: "Chờ khách duyệt",
+    revise: "Khách yêu cầu sửa", approved: "Khách đã duyệt", delivered: "Đã giao", hold: "Tạm dừng", cancelled: "Đã hủy" };
   const OST_ORDER = ["new", "design", "qc", "fix", "ready", "review", "revise", "approved", "delivered", "hold", "cancelled"];
   const KIND = { new: "Đơn mới", redo: "Làm lại", continue: "Làm tiếp" };
   const CHARGE = { charge: "Tính tiền", free: "Miễn phí", warranty: "Bảo hành (miễn phí)" };
@@ -94,7 +94,8 @@
   D8.noDbPanel = noDbPanel;
 
   /* ------------------------------------------------------------ order list */
-  const L = { q: "", status: "open", customer: "", designer: "", preset: "all", from: "", to: "", pay: "", kind: "", offset: 0, sort: "" };
+  const FLAGS = { answered: "Khách đã trả lời note", pending: "Note chờ duyệt", links: "Ca chỉ có link, chưa có file" };
+  const L = { q: "", flag: "", status: "open", customer: "", designer: "", preset: "all", from: "", to: "", pay: "", kind: "", offset: 0, sort: "" };
   let listData = null, listBusy = 0;
   const PRESETS = [["all", "Mọi lúc"], ["today", "Hôm nay"], ["7d", "7 ngày qua"], ["month", "Tháng này"], ["lastmonth", "Tháng trước"], ["year", "Năm nay"], ["custom", "Chọn ngày…"]];
   function presetRange(p) {
@@ -118,12 +119,16 @@
   function listQuery(extra = {}) {
     const p = new URLSearchParams();
     const st = { review: "review,approved,ready" }[L.status] || L.status;
-    const vals = { q: L.q, status: st, customer: L.customer, designer: L.designer, from: L.from, to: L.to, pay: L.pay, kind: L.kind, sort: L.sort, limit: 50, offset: L.offset, ...extra };
+    const vals = { q: L.q, status: st, customer: L.customer, designer: L.designer, from: L.from, to: L.to, pay: L.pay, kind: L.kind, sort: L.sort, flag: L.flag, limit: 50, offset: L.offset, ...extra };
     for (const [k, v] of Object.entries(vals)) if (v !== "" && v !== null && v !== undefined) p.set(k, v);
     return p.toString();
   }
   async function drawOrders(q) {
     if (q) {
+      const flag = FLAGS[q.get("flag")] ? q.get("flag") : "";
+      if (flag) Object.assign(L, { q: "", status: "", customer: "", designer: "", kind: "", pay: "", preset: "all", from: "", to: "", offset: 0 });
+      else if (L.flag) L.status = "open";
+      L.flag = flag;
       for (const k of ["customer", "designer", "status", "pay", "kind", "q"]) if (q.has(k)) L[k] = q.get(k);
       if (q.has("from") || q.has("to")) { L.preset = "custom"; L.from = q.get("from") || ""; L.to = q.get("to") || ""; }
     }
@@ -200,10 +205,10 @@
     $("oTabs").innerHTML = STATUS_TABS.map(([k, l]) => `<button type="button" data-st="${k}" aria-pressed="${L.status === k}">${esc(l)}<b>${tabCount(counts, k)}</b></button>`).join("");
     $("oTabs").querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => { L.status = b.dataset.st; L.offset = 0; loadList(); }));
     const sums = (d.sums || []).map((s) => `<span><b>${money(s.total, s.currency)}</b> thành tiền</span><span>đã thu <b>${money(s.paid, s.currency)}</b></span><span class="${s.due > 0 ? "due" : ""}">còn nợ <b>${money(s.due, s.currency)}</b></span>`).join('<i class="sep"></i>');
-    $("oSum").innerHTML = `<span><b>${d.count}</b> đơn</span><span><b>${(+d.units || 0).toLocaleString("vi-VN")}</b> đơn vị</span>${sums ? '<i class="sep"></i>' + sums : ""}`;
+    $("oSum").innerHTML = `${L.flag ? `<a class="chip warn o-flag" href="#orders" title="Bỏ lọc này">${esc(FLAGS[L.flag])} ${ICON.x}</a>` : ""}<span><b>${d.count}</b> đơn</span><span><b>${(+d.units || 0).toLocaleString("vi-VN")}</b> đơn vị</span>${sums ? '<i class="sep"></i>' + sums : ""}`;
     const m = money_();
     if (!d.items.length) {
-      $("oList").innerHTML = `<div class="pt-empty"><img src="/brand/symbol.svg" alt=""><h2 class="h-caps">${d.count || L.q || L.status !== "open" ? "Không có đơn nào khớp" : "Chưa có đơn hàng"}</h2>
+      $("oList").innerHTML = `<div class="pt-empty"><img src="/brand/symbol.svg" alt=""><h2 class="h-caps">${d.count || L.q || L.flag || L.status !== "open" ? "Không có đơn nào khớp" : "Chưa có đơn hàng"}</h2>
         <p>${L.q || L.customer || L.designer ? "Thử bộ lọc khác hoặc xóa ô tìm kiếm." : can("orders.edit") ? "Bấm Đơn mới để nhập đơn, hoặc nhập các đơn cũ từ Excel." : "Các đơn được giao cho bạn sẽ hiện ở đây."}</p>
         ${can("orders.edit") && !L.q ? '<p><a class="btn btn-primary small" href="#orders/new">Đơn mới</a> <a class="btn small" href="#import/orders">Nhập Excel</a></p>' : ""}</div>`;
       $("oMore").hidden = true; return;
@@ -506,7 +511,7 @@
   }
 
   /* ------------------------------------------------------------ the order page */
-  const STEPS = [["new", "Mới nhận"], ["design", "Thiết kế"], ["qc", "QC"], ["review", "Bác sĩ duyệt"], ["approved", "Đã duyệt"], ["delivered", "Đã giao"]];
+  const STEPS = [["new", "Mới nhận"], ["design", "Thiết kế"], ["qc", "QC"], ["review", "Khách duyệt"], ["approved", "Đã duyệt"], ["delivered", "Đã giao"]];
   const stepOf = (s) => ({ new: 0, design: 1, fix: 1, revise: 1, qc: 2, ready: 3, review: 3, approved: 4, delivered: 5 }[s] ?? -1);
   let cur = null;
   async function drawOrder(id) {
@@ -535,9 +540,11 @@
       if (["new", "design", "fix", "revise"].includes(o.status) && can("cases.design") && mine) acts.push(["submit", "Gửi QC", "btn-primary"]);
       if (o.status === "new" && can("cases.design") && o.designer === me) acts.push(["start", "Bắt đầu thiết kế", ""]);
       if (o.status === "qc" && can("cases.qc") && (o.qc === me || !o.qc || any)) acts.push(["pass", "QC đạt", "btn-ok"], ["fail", "Không đạt, trả KTV", "btn-danger"]);
-      if (["ready", "revise"].includes(o.status) && can("cases.deliver")) acts.push(["review", "Đã gửi bác sĩ duyệt", ""]);
-      if (o.status === "review" && (can("cases.status") || can("cases.deliver"))) acts.push(["approve", "Bác sĩ đã duyệt", "btn-ok"], ["revise", "Bác sĩ yêu cầu sửa", ""]);
+      if (["ready", "revise"].includes(o.status) && can("cases.deliver")) acts.push(["review", "Đã gửi khách duyệt", ""]);
+      if (o.status === "review" && (can("cases.status") || can("cases.deliver"))) acts.push(["approve", "Khách đã duyệt", "btn-ok"], ["revise", "Khách yêu cầu sửa", ""]);
       if (["ready", "review", "approved"].includes(o.status) && can("cases.deliver")) acts.push(["deliver", "Đã giao file", "btn-primary"]);
+      // the KTV of the order hands it over once a final file is out (the last file sent after the approval does it by itself)
+      else if (!can("cases.deliver") && d.portal && d.portal.canSend && (d.sent || []).length && !["delivered", "cancelled", "hold"].includes(o.status)) acts.push(["deliver", "Bàn giao xong", "btn-primary"]);
       if (!["delivered", "cancelled", "hold"].includes(o.status) && can("cases.status")) acts.push(["hold", "Tạm dừng", ""], ["cancel", "Hủy đơn", "btn-danger"]);
       if (["delivered", "cancelled", "hold"].includes(o.status) && (can("cases.status") || can("cases.qc"))) acts.push(["reopen", "Mở lại", ""]);
     }
@@ -597,7 +604,7 @@
             <p class="o-who">KTV: <b>${esc(name(o.designer) || "chưa giao")}</b> · QC: <b>${esc(name(o.qc) || "chưa giao")}</b>${o.qc_fails ? ` · <span class="muted">QC trả về ${o.qc_fails} lần</span>` : ""}</p>
             ${can("cases.assign") && !portal ? `<form class="o-assign" id="oAssign"><select class="input" id="oaD" aria-label="KTV">${['<option value="">— KTV —</option>', ...W.team().filter((t) => t.design).map((t) => `<option value="${esc(t.email)}"${t.email === o.designer ? " selected" : ""}>${esc(t.name || t.email)}</option>`)].join("")}</select>
               <select class="input" id="oaQ" aria-label="QC">${['<option value="">— QC —</option>', ...W.team().filter((t) => t.qc).map((t) => `<option value="${esc(t.email)}"${t.email === o.qc ? " selected" : ""}>${esc(t.name || t.email)}</option>`)].join("")}</select>
-              <button class="btn small" type="submit">Lưu phân công</button></form>` : ""}
+              <button class="btn small" type="submit">Lưu phân công</button>${["delivered", "cancelled"].includes(o.status) ? "" : '<button class="btn small" type="button" id="oaAuto" title="KTV đang ít việc nhất và nhận loại đơn này">Tự chọn KTV</button>'}</form>` : ""}
             ${acts.length ? `<div class="o-acts">${needNote ? '<label class="field-label" for="oNote">Ghi chú (bắt buộc khi QC không đạt hoặc hủy)</label><textarea class="input" id="oNote" rows="2" maxlength="2000"></textarea>' : '<label class="field-label" for="oNote">Ghi chú kèm theo (không bắt buộc)</label><textarea class="input" id="oNote" rows="2" maxlength="2000"></textarea>'}
               <div class="wf-actions">${acts.map(([a, l, c]) => `<button class="btn small ${c}" type="button" data-act="${a}">${esc(l)}</button>`).join("")}</div></div>` : ""}
           </section>
@@ -606,7 +613,7 @@
           <section class="card"><div class="card-head-row"><h2 class="h-caps">Hạng mục</h2><span class="chip">${esc(o.units)} đơn vị</span></div>${itemsHtml}${moneyHtml}</section>
           ${feeCard}
           <section class="card"><h2 class="h-caps" style="margin-bottom:14px">Thông tin</h2><dl class="dl">${det}</dl>
-            ${o.notes ? `<p class="grp" style="margin-top:18px">Yêu cầu của bác sĩ</p><p class="notes">${esc(o.notes)}</p>` : ""}</section>
+            ${o.notes ? `<p class="grp" style="margin-top:18px">Yêu cầu thiết kế</p><p class="notes">${esc(o.notes)}</p>` : ""}</section>
           ${linkCard}${payCard}
         </div>
         <aside>${chatCard}</aside>
@@ -618,6 +625,10 @@
     if (as) as.addEventListener("submit", async (e) => {
       e.preventDefault(); const b = as.querySelector("[type=submit]"); D8.busy(b, true);
       try { const r = await post("", { designer: $("oaD").value, qc: $("oaQ").value }); D8.toast("Đã lưu phân công."); again(r); } catch (err) { D8.busy(b, false); D8.toast(err.message); }
+    });
+    if ($("oaAuto")) $("oaAuto").addEventListener("click", async () => {
+      const b = $("oaAuto"); D8.busy(b, true);
+      try { const r = await post("/act", { action: "route" }); D8.toast("Đã giao cho " + name(r.order.designer) + "."); again(r); } catch (err) { D8.busy(b, false); D8.toast(err.message); }
     });
     $("p-order").querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", async () => {
       const note = ($("oNote") || {}).value ? $("oNote").value.trim() : "";
@@ -668,7 +679,7 @@
     if ($("oSent")) drawSent(o, d);
     if ($("oChat")) {
       $("oChat").addEventListener("d8:models", (e) => { if ($("o3d") && D8.view3d) D8.view3d.gallery($("o3d"), e.detail); });
-      $("oChat").addEventListener("d8:sent", () => refreshSent(o.id));
+      $("oChat").addEventListener("d8:sent", (e) => (e.detail && e.detail.delivered ? drawOrder(o.id) : refreshSent(o.id)));
       D8.orderChat($("oChat"), o.id, { canSend: !!(d.portal && d.portal.canSend) });
     }
   }
@@ -705,14 +716,14 @@
     }));
     const inp = $("osFile");
     if (inp) inp.addEventListener("change", async () => {
-      const files = [...inp.files].filter((f) => { if (f.size > 300 * 1024 * 1024) { D8.toast("File " + f.name + " quá lớn (tối đa 300 MB)."); return false; } return true; }).slice(0, 10);
+      const files = [...inp.files].filter((f) => { if (f.size > D8.maxFile()) { D8.toast("File " + f.name + " quá lớn (tối đa " + D8.maxText(Math.floor(D8.maxFile() / 1048576)) + ")."); return false; } return true; }).slice(0, 10);
       inp.value = "";
       if (!files.length) return;
       const lab = inp.closest("label"), prog = host.querySelector(".o-sent-prog");
       lab.classList.add("is-busy"); inp.disabled = true; prog.hidden = false;
       try {
         const metas = await D8.uploadParts(base, files, { onProgress: (x) => { prog.textContent = x.text; } });
-        await api(base, { method: "POST", body: { files: metas, text: "", final: true } });
+        const res = await api(base, { method: "POST", body: { files: metas, text: "", final: true } });
         // the picture of a 3D file, drawn here from the file we have (as the chat does)
         files.forEach((f, i) => {
           const mt = metas[i];
@@ -720,7 +731,8 @@
           const u = `${base}/${mt.fid}`;
           D8.view3d.thumb(u, { file: f, name: f.name, save: (blob) => api(u + "/thumb", { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" } }) }).catch(() => {});
         });
-        D8.toast(files.length > 1 ? `Đã gửi ${files.length} file cho khách.` : "Đã gửi " + files[0].name + " cho khách.");
+        D8.toast((files.length > 1 ? `Đã gửi ${files.length} file cho khách.` : "Đã gửi " + files[0].name + " cho khách.") + (res.delivered ? " Đơn đã chuyển sang Đã giao." : ""));
+        if (res.delivered && cur && cur.order.id === o.id) return drawOrder(o.id);
         await refreshSent(o.id);
         const ch = $("oChat"); if (ch) ch.dispatchEvent(new CustomEvent("d8:reload"));
       } catch (err) { lab.classList.remove("is-busy"); inp.disabled = false; prog.textContent = err.message; }
@@ -757,15 +769,24 @@
   };
 
   /* ------------------------------------------------------------ notes for the customer */
-  // A box of its own for what the customer should know about this case. The KTV writes in Vietnamese, checks the English copy,
+  // A box of its own for what the customer should know about this case, with the customer's answers and change requests under it. The KTV writes in Vietnamese, checks the English copy,
   // and it shows on that case in the portal, signed D.EIGHT (never the KTV's name). Used on the order page and the case page.
   D8.custNotes = function (host, orderId) {
     const base = `/api/orders/${orderId}/notes`;
     let d = null, edit = null, trFor = ""; // edit = the note being changed; trFor = the Vietnamese text the English copy was made from
     const draw = () => {
-      const open = d.notes.filter((n) => n.kind === "ask" && !n.done).length;
-      host.innerHTML = `<div class="card-head-row"><h2 class="h-caps">Note cho khách</h2>${open ? `<span class="chip warn">${open} chờ khách trả lời</span>` : `<span class="chip">${d.notes.length} note</span>`}</div>
-        <p class="hint cn-where">${d.accounts ? "Khách thấy note này ngay trong case trên cổng khách, đứng tên D.EIGHT, không hiện tên KTV." : "Khách này chưa có tài khoản cổng khách nên chưa xem được note. " + (can("customers.view") ? "Gắn tài khoản trong hồ sơ khách." : "Báo quản lý gắn tài khoản cho khách.")}</p>
+      const mine = d.notes.filter((n) => n.side !== "client"), wait = mine.filter((n) => n.kind === "ask" && !n.done && n.ok && !n.answered).length, got = mine.filter((n) => !n.done && n.answered).length, pend = mine.filter((n) => !n.ok).length;
+      const chips = [[got, "khách đã trả lời", " ok"], [wait, "chờ khách trả lời", " warn"], [pend, "chờ duyệt", " warn"]].filter((x) => x[0]).map(([n, l, c]) => `<span class="chip${c}">${n} ${l}</span>`).join(" ");
+      const said = (n) => `<div class="cn-cust"><p class="cn-top"><span class="chip ok">${n.kind === "change" ? "Khách yêu cầu sửa" : "Khách trả lời"}</span><small>${n.name ? esc(n.name) + " · " : ""}${esc(D8.fmtDate(n.at, true))}</small></p><p class="cn-vi">${esc(n.vi)}</p>${n.en && n.en !== n.vi ? `<p class="cn-tr" lang="en">${esc(n.en)}</p>` : ""}</div>`;
+      const kindOf = (n) => (n.kind !== "ask" ? "Thông tin" : n.done ? "Đã xử lý" : n.answered ? "Khách đã trả lời" : "Cần trao đổi");
+      const note = (n) => `<li class="${!n.ok ? "wait" : n.kind === "ask" ? (n.done ? "done" : "ask") : ""}" data-n="${n.id}">
+          <p class="cn-top"><span class="chip${n.kind === "ask" && !n.done ? (n.answered ? " ok" : " warn") : ""}">${kindOf(n)}</span>${n.ok ? "" : '<span class="chip warn">Chờ duyệt, khách chưa thấy</span>'}<small>${esc(n.name || name(n.by))} · ${esc(D8.fmtDate(n.at, true))}</small></p>
+          <p class="cn-vi">${esc(n.vi)}</p><p class="cn-tr" lang="en">${esc(n.en)}</p>
+          ${d.notes.filter((r) => r.side === "client" && r.reply_to === n.id).sort((a, b) => a.id - b.id).map(said).join("")}
+          ${n.edit ? `<p class="cn-acts">${!n.ok && d.canRelease ? `<button class="btn small btn-primary" type="button" data-rel="${n.id}">Duyệt, gửi khách</button>` : ""}${n.kind === "ask" && n.ok ? `<button class="btn small" type="button" data-done="${n.id}">${n.done ? "Mở lại" : "Đã xử lý xong"}</button>` : ""}<button class="btn small" type="button" data-edit="${n.id}">Sửa</button><button class="btn small" type="button" data-del="${n.id}">Xóa</button></p>` : ""}</li>`;
+      const top = d.notes.filter((n) => !(n.side === "client" && n.reply_to));
+      host.innerHTML = `<div class="card-head-row"><h2 class="h-caps">Note cho khách</h2><span>${chips || `<span class="chip">${mine.length} note</span>`}</span></div>
+        <p class="hint cn-where">${d.accounts ? "Khách thấy note này ngay trong case trên cổng khách, đứng tên D.EIGHT, không hiện tên KTV." + (d.review ? " Note của bạn chờ quản lý duyệt rồi khách mới thấy." : "") : "Khách này chưa có tài khoản cổng khách nên chưa xem được note. " + (can("customers.view") ? "Gắn tài khoản trong hồ sơ khách." : "Báo quản lý gắn tài khoản cho khách.")}</p>
         ${d.canWrite ? `<form class="cn-form" novalidate>
           <div class="seg seg-sm" role="radiogroup" aria-label="Loại note"><label><input type="radio" name="cnKind-${orderId}" value="ask"><span>Cần trao đổi</span></label><label><input type="radio" name="cnKind-${orderId}" value="info" checked><span>Thông tin</span></label></div>
           <label class="field-label" for="cnVi-${orderId}">Nội dung (tiếng Việt)</label>
@@ -774,10 +795,7 @@
             <textarea class="input" id="cnEn-${orderId}" rows="3" maxlength="2400"></textarea></div>
           <p class="error" role="alert" hidden></p>
           <div class="wf-actions"><button class="btn btn-primary small" type="submit"></button><button class="btn small" type="button" data-cn="redo" hidden>Dịch lại</button><button class="btn small" type="button" data-cn="cancel" hidden>Hủy sửa</button></div></form>` : ""}
-        ${d.notes.length ? `<ul class="cn-list">${d.notes.map((n) => `<li class="${n.kind === "ask" ? (n.done ? "done" : "ask") : ""}" data-n="${n.id}">
-          <p class="cn-top"><span class="chip${n.kind === "ask" && !n.done ? " warn" : ""}">${n.kind === "ask" ? (n.done ? "Đã xử lý" : "Cần trao đổi") : "Thông tin"}</span><small>${esc(n.name || name(n.by))} · ${esc(D8.fmtDate(n.at, true))}${n.updated > n.at && !n.done ? " · đã sửa" : ""}</small></p>
-          <p class="cn-vi">${esc(n.vi)}</p><p class="cn-tr" lang="en">${esc(n.en)}</p>
-          ${n.edit ? `<p class="cn-acts">${n.kind === "ask" ? `<button class="btn small" type="button" data-done="${n.id}">${n.done ? "Mở lại" : "Đã xử lý xong"}</button>` : ""}<button class="btn small" type="button" data-edit="${n.id}">Sửa</button><button class="btn small" type="button" data-del="${n.id}">Xóa</button></p>` : ""}</li>`).join("")}</ul>` : '<p class="muted cn-none">Chưa có note nào cho khách.</p>'}`;
+        ${top.length ? `<ul class="cn-list">${top.map((n) => (n.side === "client" ? `<li class="cust" data-n="${n.id}">${said(n)}</li>` : note(n))).join("")}</ul>` : '<p class="muted cn-none">Chưa có note nào cho khách.</p>'}`;
       wire();
     };
     const put = (r) => { d = r; edit = null; trFor = ""; draw(); const ch = $("oChat") || $("jobChat"); if (ch) ch.dispatchEvent(new CustomEvent("d8:reload")); };
@@ -786,6 +804,10 @@
         const n = d.notes.find((x) => x.id === +b.dataset.done); D8.busy(b, true);
         try { put(await api(base + "/" + n.id, { method: "POST", body: { done: !n.done } })); } catch (err) { D8.busy(b, false); D8.toast(err.message); }
       }));
+      host.querySelectorAll("[data-rel]").forEach((b) => b.addEventListener("click", async () => {
+        D8.busy(b, true);
+        try { put(await api(base + "/" + b.dataset.rel, { method: "POST", body: { release: true } })); D8.toast("Đã duyệt, khách thấy note này."); } catch (err) { D8.busy(b, false); D8.toast(err.message); }
+      }));
       host.querySelectorAll("[data-del]").forEach((b) => ws().armed(b, async () => { put(await api(base + "/" + b.dataset.del, { method: "DELETE" })); D8.toast("Đã xóa note, khách không còn thấy."); }));
       const f = host.querySelector(".cn-form"); if (!f) return;
       const vi = f.querySelector("textarea"), enBox = f.querySelector(".cn-en"), en = enBox.querySelector("textarea"), err = f.querySelector(".error"),
@@ -793,7 +815,7 @@
       const kind = () => (f.querySelector('input[type="radio"]:checked') || {}).value || "info";
       const fail = (m, el) => { err.textContent = m; err.hidden = !m; if (el) el.focus(); };
       const ready = () => !enBox.hidden && !!en.value.trim() && trFor === vi.value.trim();
-      const label = () => { go.textContent = ready() || (!enBox.hidden && !vi.value.trim()) ? (edit ? "Lưu note" : "Gửi cho khách") : enBox.hidden ? "Dịch và xem trước" : "Dịch lại bản tiếng Anh"; redo.hidden = !ready(); cancel.hidden = !edit; };
+      const label = () => { go.textContent = ready() || (!enBox.hidden && !vi.value.trim()) ? (edit ? "Lưu note" : d.review ? "Gửi quản lý duyệt" : "Gửi cho khách") : enBox.hidden ? "Dịch và xem trước" : "Dịch lại bản tiếng Anh"; redo.hidden = !ready(); cancel.hidden = !edit; };
       const translate = async (b) => {
         const text = vi.value.trim();
         fail(""); D8.busy(b, true);
@@ -820,7 +842,7 @@
         try {
           const was = edit;
           put(await api(base + (edit ? "/" + edit.id : ""), { method: "POST", body: { vi: vi.value.trim(), en: en.value.trim(), kind: kind() } }));
-          D8.toast(was ? "Đã lưu note." : "Đã gửi note cho khách.");
+          D8.toast(was ? "Đã lưu note." : d.review ? "Đã gửi note cho quản lý duyệt." : "Đã gửi note cho khách.");
         } catch (ex) { D8.busy(go, false); fail(ex.message); }
       });
       label();
@@ -860,10 +882,10 @@
     const list = host.querySelector(".ochat-list"), form = host.querySelector("form"), box = form.querySelector("textarea"), err = form.querySelector(".error");
     const prevBox = form.querySelector(".ochat-img"), prevImg = prevBox.querySelector("img"), fileBox = form.querySelector(".ochat-files"), prog = form.querySelector(".ochat-prog");
     let msgs = [], last = 0, img = "", files = [], timer = null, loading = false, finals = new Set();
-    const FILE_MAX = 300 * 1024 * 1024;
     // a file sent to the customer is marked for everyone; the KTV of the order (or whoever may deliver) sends or takes it back
     const canSend = !!opts.canSend;
     const sendCtl = (f, cls) => {
+      if (f.cust) return ""; // the customer's own file
       const on = finals.has(f.fid);
       if (!canSend) return on ? `<span class="${cls} is-sent" title="Đã gửi khách">${ICON.sent}${cls === "of-send" ? "<span>Đã gửi khách</span>" : ""}</span>` : "";
       const t = on ? `Đã gửi khách. Bấm 2 lần để thu hồi ${f.name}` : `Gửi ${f.name} cho khách (bấm 2 lần)`;
@@ -876,7 +898,7 @@
     };
     const addFiles = (list) => {
       for (const f of list) {
-        if (f.size > FILE_MAX) { D8.toast("File " + f.name + " quá lớn (tối đa 300 MB)."); continue; }
+        if (f.size > D8.maxFile()) { D8.toast("File " + f.name + " quá lớn (tối đa " + D8.maxText(Math.floor(D8.maxFile() / 1048576)) + ")."); continue; }
         if (!files.some((x) => x.name === f.name && x.size === f.size)) files.push(f);
       }
       files = files.slice(0, 10); drawFiles();
@@ -887,7 +909,7 @@
     // downloaded by themselves) and stays as it is while new messages come in.
     const galId = (x) => "ochat-gal-" + String(x.id).replace(/[^\w-]/g, "");
     const fileUrl = (f) => `/api/orders/${orderId}/files/${f.fid}`;
-    const is3d = (f) => !!(D8.view3d && D8.view3d.is(f.name));
+    const is3d = (f) => !f.gone && !!(D8.view3d && D8.view3d.is(f.name));
     const models3d = (x) => (x.kind === "sys" ? [] : (x.files || []).filter(is3d));
     const PIC_AUTO = 40 * 1048576;     // a file from before this visit without a picture: drawn here up to this size
     const PIC_LOCAL = 120 * 1048576;   // the sender draws pictures of files up to this size
@@ -981,11 +1003,11 @@
       }
       s.disabled = true;
       try {
-        await api(`/api/orders/${orderId}/files/${fid}/send`, { method: "POST", body: { on } });
+        const res = await api(`/api/orders/${orderId}/files/${fid}/send`, { method: "POST", body: { on } });
         if (on) finals.add(fid); else finals.delete(fid);
-        D8.toast(on ? `Đã gửi ${s.dataset.name} cho khách.` : `Đã thu hồi ${s.dataset.name}.`);
+        D8.toast(on ? `Đã gửi ${s.dataset.name} cho khách.` + (res.delivered ? " Đơn đã chuyển sang Đã giao." : "") : `Đã thu hồi ${s.dataset.name}.`);
         draw();
-        host.dispatchEvent(new CustomEvent("d8:sent"));
+        host.dispatchEvent(new CustomEvent("d8:sent", { detail: { delivered: !!res.delivered } }));
         load();
       } catch (err) { s.disabled = false; s.classList.remove("armed"); D8.toast(err.message); }
     });
@@ -1004,7 +1026,7 @@
       if (!draw.done) msgs.forEach((x) => firstIds.add(x.id));
       const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
       list.innerHTML = msgs.map((x) => x.kind === "sys" ? `<div class="sys">${esc(D8.fmtDate(x.at, true))} · ${esc(x.name || name(x.by) || "")}: ${esc(x.text)}</div>`
-        : `<div class="bub ${x.by === me ? "me" : "them"}">${x.by === me ? "" : `<b>${esc(x.name || name(x.by))}</b>`}${x.text ? `<div class="bub-text">${esc(x.text)}</div>` : ""}${x.img ? `<a class="ochat-photo" data-mid="${x.id}" href="#" aria-label="Mở ảnh"><img alt="Ảnh" data-mid="${x.id}"></a>` : ""}${(x.files || []).filter((f) => !is3d(f)).map((f) => { const a = `<a class="ochat-file" href="/api/orders/${orderId}/files/${esc(f.fid)}" download="${esc(f.name)}">${ICON.clip}<span class="fn">${esc(f.name)}</span><span class="fs">${esc(D8.size(f.size))}</span></a>`, c = sendCtl(f, "of-send"); return c ? `<div class="ochat-frow">${a}${c}</div>` : a; }).join("")}${block3d(x)}<small>${esc(D8.fmtDate(x.at, true))}</small></div>`).join("");
+        : `<div class="bub ${x.by === me ? "me" : "them"}">${x.by === me ? "" : `<b>${esc(x.name || name(x.by))}</b>`}${x.text ? `<div class="bub-text">${esc(x.text)}</div>` : ""}${x.img ? `<a class="ochat-photo" data-mid="${x.id}" href="#" aria-label="Mở ảnh"><img alt="Ảnh" data-mid="${x.id}"></a>` : ""}${(x.files || []).filter((f) => !is3d(f)).map((f) => { if (f.gone) return `<span class="ochat-file gone">${ICON.clip}<span class="fn">${esc(f.name)}</span><span class="fs">đã dọn sau khi giao</span></span>`; const a = `<a class="ochat-file" href="/api/orders/${orderId}/files/${esc(f.fid)}" download="${esc(f.name)}">${ICON.clip}<span class="fn">${esc(f.name)}</span><span class="fs">${esc(D8.size(f.size))}</span></a>`, c = sendCtl(f, "of-send"); return c ? `<div class="ochat-frow">${a}${c}</div>` : a; }).join("")}${block3d(x)}<small>${esc(D8.fmtDate(x.at, true))}</small></div>`).join("");
       if (D8.view3d) {
         msgs.forEach((x) => { if (opened.has(x.id)) openView(x); });   // a view that was open is taken over, as it was
         msgs.forEach((x) => models3d(x).forEach((f) => srcFor(f, x).then((src) => applyPic(fileUrl(f), src))));

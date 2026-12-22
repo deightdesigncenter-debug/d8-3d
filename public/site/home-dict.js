@@ -86,7 +86,7 @@ window.D8_DICT = {
   "po.l1": ["Send new cases with scans, Rx and notes in one form.", "Gửi ca mới kèm file scan, phiếu chỉ định và ghi chú trong một biểu mẫu."],
   "po.l2": ["Follow every status, from received to delivered.", "Theo dõi từng trạng thái, từ lúc nhận ca đến khi giao file."],
   "po.l3": ["Open 3D previews and approve designs in one click.", "Mở bản xem 3D và duyệt thiết kế chỉ với một cú nhấp."],
-  "po.l4": ["Message our designers and download final files.", "Nhắn tin với kỹ thuật viên thiết kế và tải file hoàn chỉnh."],
+  "po.l4": ["Answer our notes and download final files.", "Trả lời ghi chú của D.EIGHT và tải file hoàn chỉnh."],
   "po.b": ["Open the customer portal", "Vào cổng khách hàng"],
   "po.st1": ["Ready for review", "Chờ duyệt"],
   "po.st2": ["In design", "Đang thiết kế"],

@@ -412,7 +412,9 @@ with sync_playwright() as p:
     head = {r[0]: r[1] for r in wb["Phiếu công"].iter_rows(values_only=True) if r and r[0]}
     det = [r for r in wb["Chi tiết ca"].iter_rows(values_only=True) if r and r[0] == code_preview]
     ok(head.get("Email") == KTV and head.get("Tổng tiền công (VND)") == 450000 and head.get("Ca bị QC trả về") == 1, "pay slip head: KTV, total pay, QC returns " + json.dumps({k: str(v) for k, v in head.items()})[:220])
-    ok(det and det[0][10] == 450000 and det[0][8] == 1, "pay slip line for " + code_preview)
+    ok(det and det[0][9] == 450000 and det[0][7] == 1, "pay slip line for " + code_preview)
+    hdr = [str(c) for r in wb["Chi tiết ca"].iter_rows(values_only=True) for c in r if c]
+    ok("Mã đơn" in hdr and not any("bác sĩ" in c.lower() or "nha khoa" in c.lower() for c in hdr), "pay slip: no doctor or clinic column (the KTV gets the slip)")
     op.select_option("#tkBasis", "received"); op.wait_for_timeout(1200)
     ok("ca nhận tháng" in text(op, "#tkBody").lower(), "switch to received day")
     op.click('#p-tech [data-mon="-1"]'); op.wait_for_timeout(1200)
@@ -639,8 +641,8 @@ with sync_playwright() as p:
     kb = kp.query_selector(f'#oLinks [data-lp="{lid}"]')
     if kb:
         kb.click(); kp.wait_for_timeout(1200)
-        ok(kp.is_visible("#oLinkPanel") and not kp.is_visible("#o-msgPriceBox") and "Total for this case" not in text(kp, "#o-msgEn") and lid in text(kp, "#o-msgEn"),
-           "KTV on the order page: the message to the doctor, no total, no price box")
+        ok(kp.is_visible("#oLinkPanel") and not kp.is_visible("#o-msgPriceBox") and not kp.is_visible("#o-msgEn") and not kp.query_selector("#o-copyMsg") and kp.is_visible("#o-noMsg"),
+           "KTV on the order page: link, QR and picture; no message to the doctor, no price box")
     else:
         ok(kp.query_selector("#oLinks") is None, "KTV on the order page: no 3D link card")
 

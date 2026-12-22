@@ -116,7 +116,7 @@ await no("/api/settings", "A cannot change settings", { method: "POST", body: { 
 await no("/api/messages", "A cannot read contact messages");
 await no(`/api/jobs/${job.id}/assign`, "A cannot assign cases", { method: "POST", body: { designer: A } });
 r = await ka(`/api/orders/${oa.id}/act`, { method: "POST", body: { action: "deliver" } });
-ok(r.status === 403 || r.status === 400, "A cannot deliver to the customer (" + r.status + ")");
+ok(r.status === 409, "A cannot hand over an order with nothing sent (" + r.status + ")");
 r = await ka("/api/orders/" + oa.id);
 ok(r.data.order.status !== "delivered", "A's order is not delivered");
 

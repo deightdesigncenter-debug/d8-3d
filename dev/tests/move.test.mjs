@@ -62,8 +62,13 @@ r = await labB("/api/jobs/" + ids[0]);
 ok(r.status === 404, "another lab still cannot open it");
 
 // new work on an old case is saved in D1 (the KV copy stays as it was, a backup of the day of the move)
-r = await labA(`/api/jobs/${ids[0]}/messages`, { method: "POST", body: { text: "New message after the move" } });
-ok(r.status === 200, "customer writes on an old case");
+const addFile = async (who, id, name) => {
+  const fid = ("Mv" + Math.random().toString(36).slice(2) + "xxxxxxxx").slice(0, 10), buf = "solid new\nendsolid\n";
+  await fetch(`${B}/api/jobs/${id}/files/${fid}/0`, { method: "PUT", headers: { ...who.headers, "Content-Type": "application/octet-stream" }, body: buf });
+  return who(`/api/jobs/${id}/files`, { method: "POST", body: { files: [{ fid, name, size: buf.length, stored: buf.length, parts: 1 }] } });
+};
+r = await addFile(labA, ids[0], "after the move.stl");
+ok(r.status === 200, "customer adds a file to an old case");
 d = await sql(`SELECT ver FROM jobs WHERE id = '${ids[0]}'`);
 ok(d[0].ver === 2, "the save went to D1 (version 2)");
 const kvCopy = await (await fetch(B + "/__test/kv?key=" + encodeURIComponent("job:" + ids[0]))).text();
@@ -71,10 +76,10 @@ ok(kvCopy.includes("Old message 1") && !kvCopy.includes("after the move"), "the 
 
 // ten people saving the same case at the same moment: all ten changes are kept
 r = await Promise.all(Array.from({ length: 10 }, (_, i) => (i % 2 ? owner(`/api/jobs/${ids[1]}/team`, { method: "POST", body: { text: "note " + i } })
-  : labA(`/api/jobs/${ids[1]}/messages`, { method: "POST", body: { text: "msg " + i } }))));
+  : addFile(labA, ids[1], "msg " + i))));
 ok(r.every((x) => x.status === 200), "10 saves of one case at once all succeed", r.map((x) => x.status).join(","));
 r = await owner("/api/jobs/" + ids[1]);
-const texts = [...r.data.job.thread.map((m) => m.text), ...r.data.job.team.map((n) => n.text)];
+const texts = [...r.data.job.files.map((m) => m.name), ...r.data.job.team.map((n) => n.text)];
 ok(Array.from({ length: 10 }, (_, i) => (i % 2 ? "note " : "msg ") + i).every((t) => texts.includes(t)), "all 10 changes are on the case");
 
 // a case left in KV after the copy (e.g. written by the old site during the deploy) is copied when it is opened
@@ -103,7 +108,7 @@ await seed("job:" + ids[0], JSON.stringify(bumped(old[0], "Không được ghi �
 r = await owner("/api/admin/jobs");
 ok(r.data.items.find((x) => x.id === ids[2]).title === "Ca cũ 3 (sửa lúc deploy)", "a newer KV copy of a case untouched in D1 wins");
 r = await owner("/api/jobs/" + ids[0]);
-ok(r.data.job.title === "Ca cũ 1" && r.data.job.thread.some((m) => /after the move/.test(m.text)), "a case already saved in D1 is never overwritten by KV");
+ok(r.data.job.title === "Ca cũ 1" && r.data.job.files.some((m) => /after the move/.test(m.name)), "a case already saved in D1 is never overwritten by KV");
 
 // Settings shows where the cases are
 r = await owner("/api/settings");

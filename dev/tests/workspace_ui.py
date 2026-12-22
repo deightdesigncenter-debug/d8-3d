@@ -37,7 +37,6 @@ with sync_playwright() as p:
     cc = ctx(); cp = cc.new_page(); watch(cp, "cust"); cp.goto(B + "/portal"); cp.evaluate(SIGNIN, [CUST, "Smile Lab"])
     st, out = cp.evaluate(API, ["/api/my/jobs", {"title": "Case 777, crowns 14-16", "service": "Crown & bridge", "teeth": "14-16", "material": "Zirconia"}])
     JID = out["job"]["id"]; order_code = out["job"]["order"]
-    cp.evaluate(API, [f"/api/jobs/{JID}/messages", {"text": "Light contacts please."}])
     for t in ["Second", "Third"]:
         cp.evaluate(API, ["/api/my/jobs", {"title": t, "service": "Crown & bridge"}])
 
@@ -69,14 +68,8 @@ with sync_playwright() as p:
     op.select_option("#asD", KTV); op.select_option("#asQ", QC); op.click("#asForm [type=submit]"); op.wait_for_timeout(900)
     ok("đang thiết kế" in op.inner_text("#wfCard").lower(), "case assigned, stage design")
     op.screenshot(path=f"{OUT}/owner-case.png", full_page=True)
-    # the case chat is a round button: the panel opens over the page, writes are possible, Escape closes it
-    op.wait_for_selector("#chatBub", timeout=8000)
-    ok(op.is_visible("#chatBub") and not op.is_visible("#chatPanel"), "owner case page: the chat is a round button, panel shut")
-    op.click("#chatBub"); op.wait_for_timeout(300)
-    ok(op.is_visible("#chatPanel") and op.query_selector("#composer") is not None, "owner opens the chat and can write in it")
-    op.screenshot(path=f"{OUT}/owner-chat-open.png")
-    op.keyboard.press("Escape"); op.wait_for_timeout(300)
-    ok(op.is_visible("#chatBub") and not op.is_visible("#chatPanel"), "Escape closes the chat")
+    ok(op.query_selector("#chatBub, #chatPanel, #composer") is None and op.query_selector("#jobNotes") is not None, "owner case page: no chat with the customer, a box for notes")
+    ok(op.query_selector(".in-add") is not None and op.query_selector("#asAuto") is not None, "owner: can put the customer's files in, and let the site choose the KTV")
 
     # designer: limited sidebar, upload design html, send to QC
     dc = ctx(); dp = dc.new_page(); watch(dp, "designer")
@@ -92,14 +85,9 @@ with sync_playwright() as p:
     dp.goto(B + "/admin#staff"); dp.wait_for_timeout(500)
     ok(dp.is_visible("#p-denied"), "designer sees no-access page for staff")
     dp.goto(B + "/admin#jobs/" + JID); dp.wait_for_timeout(1400)
-    # the chat is a round button; the designer opens it to read (read only: no box to write in)
-    dp.wait_for_selector("#chatBub", timeout=8000); dp.click("#chatBub"); dp.wait_for_timeout(300)
     txt = dp.inner_text("#p-case")
-    ok("Báo giá" not in txt and "@lab.example" not in txt and not dp.query_selector("#statForm") and not dp.query_selector("#composeForm"), "designer case view hides billing, customer email, status and chat box")
-    ok("Light contacts please." in txt, "designer reads customer chat")
-    ok(dp.is_visible("#chatPanel") and not dp.query_selector("#composer"), "designer chat panel opens and is read only")
-    dp.keyboard.press("Escape"); dp.wait_for_timeout(300)
-    ok(dp.is_visible("#chatBub") and not dp.is_visible("#chatPanel"), "designer: Escape closes the chat panel")
+    ok("Báo giá" not in txt and "@lab.example" not in txt and not dp.query_selector("#statForm") and not dp.query_selector("#composeForm"), "designer case view hides billing, customer email, status and any chat with the customer")
+    ok(dp.query_selector(".in-add") is None and dp.query_selector("#outZone") is not None and dp.query_selector("#pvCreate") is not None, "designer of the case: puts up the 3D design and hands over the final files")
     tmp = os.path.join(OUT, "crowns-design.html")
     open(tmp, "w").write("<!doctype html><html><head><title>scene</title></head><body><p>exocad scene</p></body></html>")
     dp.set_input_files("#dsFiles", tmp); dp.wait_for_timeout(300); dp.click("#dsBtn"); dp.wait_for_timeout(2000)

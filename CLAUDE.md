@@ -16,7 +16,7 @@ The owner wants the site to run without errors or jank, and every new feature ch
 
 ## Layout of the code
 - `public/shell.js`: shared header/footer, EN/VI dictionary, theme (light/dark), sign-in state, `D8.can(perm)`,
-  uploads, chat thread, motion helpers (`D8.busy`, `D8.done`, `D8.skel`, `D8.animIn`).
+  uploads, live updates of a case (`D8.liveCase`), motion helpers (`D8.busy`, `D8.done`, `D8.skel`, `D8.animIn`).
 - `public/portal.*`: customer portal. `public/admin.*`: staff workspace (sidebar, dashboard, orders, portal cases,
   customers, product codes & prices, reports, Excel import, staff & permissions, settings, 3D links, contact messages). `public/stl.html`: HTML → STL tool.
 - `public/orders.js` (order list/form/page, order chat), `public/books.js` (customers, product codes & prices, reports,
@@ -107,11 +107,30 @@ The owner wants the site to run without errors or jank, and every new feature ch
   D.EIGHT, never a KTV name. D1 `order_notes` (schema v12): `kind` ask = "Cần trao đổi" (chip in the list, bell, open until `done`) or
   info; `vi` + `en` (the KTV checks the English copy from `/notes/translate` before sending). `/api/orders/<id>/notes[/<nid>]`:
   written by the KTV of the order, `cases.deliver` or `cases.chat` (`canNote`), not QC; a KTV changes only their own notes and
-  `contactIn` refuses a phone, email, link or chat app in them. Each change leaves a line in the team chat. Customer side: `updates`
+  `contactIn` refuses a phone, email, link or chat app in them (and the KTV's own full name). Each change leaves a line in the team chat. Customer side: `updates`
   on `/api/my/orders/<id>` and on the case; `asks` / `notesAt` in both lists. Tests: `notes.test.mjs`, `notes_ui.py`.
-- Customers and KTVs are kept apart (owner's rule 2026-12-22): `seesCust(who)` (customers.view, cases.customer or orders.edit) decides who
-  sees the customer's name, clinic and sender; a KTV or QC gets the customer code, doctor and patient only (`orderOut`, `jobView`,
-  `jobItem`, typing). Messages with the customer still go through `cases.chat`.
+- Customer ↔ KTV workflow (owner's request 2026-12-22; "khoảng cách tuyệt đối", no chat box between them). Tests: `flow.test.mjs`,
+  `flow_ui.py` (run.sh block `R2=1 AUTO=1`), `privacy`, `live`, `notes`.
+  - No messages between customer and team: `/api/jobs/<id>/messages`, `/typing`, `/suggest` answer 410, old messages are read only.
+    The customer writes only by answering a note (`/notes/<nid>/reply`), `/changes`, `/approve` or adding files; the same four exist for
+    hand-entered orders under `/api/my/orders/<id>` (`myOrderWrite`). `clientReply` / `clientDecide` write them (`order_notes.side`, `reply_to`).
+  - Routing: `routeJob` runs when the customer's files are attached (a case with only a link is never routed). `pickDesigner`: active KTVs who take
+    that service (`settings.routing[email] = {off, max, services}`), least open work, then the longest without a new case. Settings
+    `autoAssign` (default ON on the site; the emulator seeds it OFF unless `AUTO=1`), `noteReview` (default off: a KTV note goes out at once).
+  - Masking: `seesCust(who)` (customers.view, cases.customer or orders.edit) decides who sees the customer. For a KTV / QC `mask()` with
+    `jobTerms` / `custTerms` hides name, clinic, doctor, email, phone and links in instructions, file names, answers, the AI summary and
+    search; they get the customer code and patient. Any new text field of a customer that a KTV can read must go through `mask`.
+    `order_notes.name` keeps the replying account for the owner and is blanked for the KTV. Names inside a 3D / ZIP file cannot be hidden.
+  - Steps the customer sees: `custStep` / `MY_ORDER_STATUS` (qc and ready → "quality", revise → "changes"), times from `order_log`
+    (schema v13, `logSt`). The quality step is left out when the case never went through QC.
+  - Hand-over: `jobOut` = the KTV of the case may put up the 3D design and send final files. Approved + a final file = delivered by itself
+    (`autoDeliver`). `canAddInput`: staff put the customer's files (email, Drive) into the case, `kind: "input"`.
+- Storage (decided 2026-12-22: R2, not Google Drive — a Drive link shows the customer's Google account to the KTV and needs its own
+  sharing rights). With R2: 45 parts of 20 MB per file, 1 GB per case (`maxParts`, `caseMax`), 300 MB with KV; the pages take the figure from
+  `/api/config` `fileMB`, never write it in the HTML. `settings.cleanDays` (0 = off, the default; ≥ 14): `cleanFiles` removes scans and
+  working files of cases delivered that long ago, at most once a day (first dashboard load, `dailyClean`) or by the button; final files, notes,
+  history stay, a family with an open redo / next stage is left alone, a removed file stays in the list as `st: "gone"`.
+  privacy / terms switch their text with `<!--clean:on-->` / `<!--clean:off-->`.
 - Money on the customer's side (owner's rule 2026-12-22): no payment on the site (PayPal / Stripe code, `onlinePay`, "show prices" are
   gone; never bring them back without the owner). The customer sees only the cost the OWNER TYPES per order: card "Chi phí khách xem"
   (`D8.custCost`, `POST /api/orders/<id>/cost {fee, paid, note}`, billing.edit), columns `orders.fee` (NULL = not filled in, nothing
@@ -138,7 +157,7 @@ The owner wants the site to run without errors or jank, and every new feature ch
   `/api/my/preview/<cid>[/orders…|/jobs[/<case>]]` (`previewAs`, GET only) gives exactly what that record's accounts see
   (`myOrders(…, pv)`: all accounts at once; portal cases of any of them), files and pictures through the preview. The portal
   in preview shows a yellow bar, greets the customer, and is read only: no new case or profile, buttons shown switched off,
-  no live poll, typing, approval, upload, message or saved translation. Never link a staff account to a customer
+  no live poll, approval, upload, answer or change request. Never link a staff account to a customer
   record to try the portal (linking moves that account's portal orders to the customer). Tests: `prices.test.mjs`, `sent_ui.py`.
 - Customer codes (owner's rule): `DR` (doctor / clinic) or `LAB` + year + running number shared by both (DR202601, LAB202602), given by
   the server; the prefix follows the kind. Price levels: list price (MAX) = prices.customer_id 0, MID = -2, MIN = -3; `customers.tier`
